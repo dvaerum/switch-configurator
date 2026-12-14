@@ -29,7 +29,7 @@
             openssl
             libiconv
           ]
-          ++ pkgs.lib.optionals pkgs.stdenv.isDarwin [
+          ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
             pkgs.darwin.apple_sdk.frameworks.Security
             pkgs.darwin.apple_sdk.frameworks.SystemConfiguration
           ];
@@ -109,7 +109,7 @@
         };
 
         # Evaluation-only module checks (no VM): cheap enough for `nix flake check`.
-        checks = pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+        checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           module-load-credentials =
             let
               eval = nixpkgs.lib.nixosSystem {
@@ -194,7 +194,7 @@
               openssl
               libiconv
             ]
-            ++ final.lib.optionals final.stdenv.isDarwin [
+            ++ final.lib.optionals final.stdenv.hostPlatform.isDarwin [
               final.darwin.apple_sdk.frameworks.Security
               final.darwin.apple_sdk.frameworks.SystemConfiguration
             ];
