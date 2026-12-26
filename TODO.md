@@ -1,5 +1,22 @@
 # TODO
 
+## Follow-ups (2026-12-26, after 0.36.0)
+
+**Not yet verified**
+- [ ] Console timeouts and per-switch queueing on real switches (tested against fakes only).
+- [ ] MAC table parsers: learned (`DYNAMIC`) rows on the Cisco C9300, any rows on the Aruba 2930F,
+      and the Aruba 2530-24G and 2530-48G at all (the 24G sent only null bytes at 115200; the 48G
+      was not attached). Details: `docs/reference/api.md`, "Verification status".
+- [ ] Multi-hop jump chains with a jump host on a separate machine, password login on an OpenSSH
+      jump host, and a real switch as the target (tried with OpenSSH on one machine, key login).
+
+**Open**
+- [ ] SSH host keys are not checked: see `docs/known-issues.md`.
+- [ ] The dashboard says an invalid switch "was skipped" even when it is still running on its old
+      config after a single-switch reload (`switch-configurator-ui/templates/dashboard.html`).
+
+---
+
 ## Recently Completed (November 2025)
 
 ### ✅ Cisco Catalyst 9300 Implementation and Testing
