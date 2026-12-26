@@ -22,8 +22,8 @@ All documentation has been reviewed, verified against code, reorganized, and upd
 
 ### 📂 Root Level
 - **[README.md](../README.md)** - Project overview and quick start
-- **[CLAUDE.md](../CLAUDE.md)** - AI assistant guidance and architecture reference
-- **[TODO.md](../TODO.md)** - Development tasks (all 5 major tasks completed)
+- **[AGENTS.md](../AGENTS.md)** - AI assistant guidance and architecture reference
+- **[TODO.md](TODO.md)** - Development tasks (all 5 major tasks completed)
 
 ### 📂 docs/
 - **[README.md](README.md)** - Documentation hub and navigation
@@ -246,7 +246,7 @@ Start here: [docs/README.md](README.md)
 - Troubleshooting
 
 ### For Developers
-Start here: [CLAUDE.md](../CLAUDE.md)
+Start here: [AGENTS.md](../AGENTS.md)
 - Complete architecture reference
 - Vendor implementation guide
 - Testing strategy

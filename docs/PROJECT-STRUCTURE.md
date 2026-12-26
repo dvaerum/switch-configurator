@@ -22,8 +22,7 @@ switch-configurator/
 ├── 📚 DOCUMENTATION
 │   ├── README.md
 │   ├── CLAUDE.md
-│   ├── LICENSE
-│   └── TODO.md
+│   └── LICENSE
 │
 ├── 📁 src/ (RUST SOURCE CODE)
 │   ├── Core: models.rs, config.rs, status.rs
@@ -35,6 +34,7 @@ switch-configurator/
 │   └── watcher/ - File watching
 │
 ├── 📁 docs/ - Documentation (30+ files)
+│   ├── TODO.md - Task list and follow-ups
 │   ├── guides/ - User guides
 │   ├── reference/ - API/CLI reference
 │   ├── deployment/ - Deployment guides
@@ -710,7 +710,7 @@ dbc16a9 - Document port mirroring bug fix and add hardware validation tools
 - **AI Context**: `CLAUDE.md`
 - **Architecture**: `docs/development/architecture.md`
 - **Test Coverage**: `TEST_COVERAGE_ANALYSIS.md`
-- **Todo List**: `TODO.md`
+- **Todo List**: `docs/TODO.md`
 
 ---
 

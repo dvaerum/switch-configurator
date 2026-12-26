@@ -103,6 +103,6 @@ Session 2 (Nov 25): 5 commits
 
 ## See Also
 
-- [TODO.md](../../TODO.md) - Main task list (all 5 tasks now marked complete)
+- [TODO.md](../TODO.md) - Main task list (all 5 tasks now marked complete)
 - [Testing Documentation](../testing/) - Test implementation details
 - [Development Documentation](../development/) - Architecture and design docs
