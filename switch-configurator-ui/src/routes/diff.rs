@@ -215,20 +215,11 @@ pub async fn commands(
         &current_state,
     ).await;
 
-    let (vlan_cmds, port_cmds, mirror_cmds, snmp_cmds, reset_cmds) = match result {
-        Ok((_, json)) => {
-            let cmds = &json["commands"];
-            (
-                json_str_array(cmds, "vlan_commands"),
-                json_str_array(cmds, "port_commands"),
-                json_str_array(cmds, "mirror_commands"),
-                json_str_array(cmds, "snmp_commands"),
-                json_str_array(cmds, "reset_commands"),
-            )
-        }
+    let [vlan_cmds, port_cmds, mirror_cmds, snmp_cmds, reset_cmds] = match result {
+        Ok((status, json)) => command_lists(status, &json),
         Err(e) => {
             tracing::error!("Failed to get command preview: {}", e);
-            (vec![format!("Error: {}", e)], vec![], vec![], vec![], vec![])
+            [vec![format!("Error: {}", e)], vec![], vec![], vec![], vec![]]
         }
     };
 
@@ -267,8 +258,38 @@ pub async fn yaml_diff(
     }.into_response()
 }
 
+/// The vlan, port, mirror, SNMP and reset commands of a `preview-diff` answer.
+fn command_lists(status: u16, json: &serde_json::Value) -> [Vec<String>; 5] {
+    if !(200..300).contains(&status) {
+        let reason = json["error"].as_str().map_or_else(|| format!("the service answered {}", status), str::to_string);
+        return [vec![format!("Error: {}", reason)], vec![], vec![], vec![], vec![]];
+    }
+    ["vlan_commands", "port_commands", "mirror_commands", "snmp_commands", "reset_commands"]
+        .map(|kind| json_str_array(&json["commands"], kind))
+}
+
 fn json_str_array(val: &serde_json::Value, field: &str) -> Vec<String> {
     val[field].as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_refused_command_preview_shows_why_instead_of_no_commands() {
+        let preview = command_lists(404, &json!({"error": "Switch 'sw1' not found"}));
+        assert_eq!(preview[0], ["Error: Switch 'sw1' not found"]);
+        assert_eq!(command_lists(503, &json!(null))[0], ["Error: the service answered 503"]);
+    }
+
+    #[test]
+    fn a_command_preview_lists_the_commands_by_kind() {
+        let preview = command_lists(200, &json!({"commands": {"vlan_commands": ["vlan 10"], "reset_commands": ["no vlan 20"]}}));
+        assert_eq!(preview[0], ["vlan 10"]);
+        assert_eq!(preview[4], ["no vlan 20"]);
+    }
 }
