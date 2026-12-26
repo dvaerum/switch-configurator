@@ -54,4 +54,19 @@ To resolve this issue:
 
 ---
 
-Last Updated: 2025-11-07
+## SSH Host Keys Are Not Verified
+
+**Status**: Open, to be done as its own feature
+**Priority**: Medium
+**Affected Component**: `check_server_key` in `src/ssh/client.rs` and `src/ssh/jump_host.rs`
+
+Every host key is accepted, for switches and jump hosts alike. Something between the
+service and either one can pose as it and receive the password.
+
+Turning checking on needs three decisions first: where trusted keys are stored, what
+happens on the first connection, and what happens after a switch is replaced or
+factory-reset. Without them, checking would lock the service out of working switches.
+
+---
+
+Last Updated: 2026-12-26
