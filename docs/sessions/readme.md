@@ -1,12 +1,12 @@
 # Development Session Summaries
 
-This directory contains detailed summaries and plans from development sessions that completed the TODO.md tasks.
+This directory contains detailed summaries and plans from development sessions that completed the todo.md tasks.
 
 ## Session Chronology
 
-### November 24-25, 2025 - TODO.md Task Completion
+### November 24-25, 2025 - todo.md Task Completion
 
-**Goal**: Complete all 5 major tasks from TODO.md
+**Goal**: Complete all 5 major tasks from todo.md
 
 #### Session 1: November 24, 2025
 - **[Progress Summary](2025-11-24-progress-summary.md)** - Initial progress on tasks 1-3
@@ -67,7 +67,7 @@ Session 2 (Nov 25): 5 commits
 - Post-merge VLAN validation
 - Final session summary
 - Error handling implementation (main)
-- TODO.md update
+- todo.md update
 - Error handling session summary
 - Comprehensive verification
 - Clippy warning fixes
@@ -103,6 +103,6 @@ Session 2 (Nov 25): 5 commits
 
 ## See Also
 
-- [TODO.md](../TODO.md) - Main task list (all 5 tasks now marked complete)
+- [todo.md](../todo.md) - Main task list (all 5 tasks now marked complete)
 - [Testing Documentation](../testing/) - Test implementation details
 - [Development Documentation](../development/) - Architecture and design docs

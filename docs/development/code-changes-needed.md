@@ -1,6 +1,6 @@
 # Code Changes Needed: Optional Identity Fields in Multi-Config
 
-> **Note**: This is a historical document. File paths referenced (e.g., `test-config-folder/`, `test-config-main.yaml`) have been reorganized. See current structure in `docs/PROJECT-STRUCTURE.md`.
+> **Note**: This is a historical document. File paths referenced (e.g., `test-config-folder/`, `test-config-main.yaml`) have been reorganized. See current structure in `docs/project-structure.md`.
 
 ## Summary
 

@@ -23,10 +23,10 @@ All documentation has been reviewed, verified against code, reorganized, and upd
 ### 📂 Root Level
 - **[README.md](../README.md)** - Project overview and quick start
 - **[AGENTS.md](../AGENTS.md)** - AI assistant guidance and architecture reference
-- **[TODO.md](TODO.md)** - Development tasks (all 5 major tasks completed)
+- **[todo.md](todo.md)** - Development tasks (all 5 major tasks completed)
 
 ### 📂 docs/
-- **[README.md](README.md)** - Documentation hub and navigation
+- **[README.md](readme.md)** - Documentation hub and navigation
 - **[known-issues.md](known-issues.md)** - Known limitations and issues
 
 ### 📖 docs/guides/ (3 files)
@@ -56,14 +56,14 @@ All documentation has been reviewed, verified against code, reorganized, and upd
 - **[aruba-port-mirroring-investigation.md](testing/aruba-port-mirroring-investigation.md)** - Port mirroring verification
 - **[multi-config-optional-fields-analysis.md](testing/multi-config-optional-fields-analysis.md)** - Optional fields behavior
 - **cisco/** (5 files):
-  - **[README.md](testing/cisco/README.md)** - Cisco testing overview
+  - **[README.md](testing/cisco/readme.md)** - Cisco testing overview
   - **[hardware-testing-complete.md](testing/cisco/hardware-testing-complete.md)** - Hardware test results
   - **[hardware-tests-detailed.md](testing/cisco/hardware-tests-detailed.md)** - Detailed hardware tests
   - **[unit-tests-created.md](testing/cisco/unit-tests-created.md)** - Unit test details
   - **[bugs-fixed.md](testing/cisco/bugs-fixed.md)** - Bug fixes during testing
 
 ### 📝 docs/sessions/ (7 files)
-- **[README.md](sessions/README.md)** - Session overview and chronology
+- **[README.md](sessions/readme.md)** - Session overview and chronology
 - **[2025-11-24-progress-summary.md](sessions/2025-11-24-progress-summary.md)** - Session 1 progress
 - **[2025-11-24-session-complete.md](sessions/2025-11-24-session-complete.md)** - Session 1 completion
 - **[2025-11-25-final-session-summary.md](sessions/2025-11-25-final-session-summary.md)** - Session 2 overview
@@ -88,10 +88,10 @@ All documentation has been reviewed, verified against code, reorganized, and upd
 **Status**: All links working
 
 Verified links in:
-- ✅ docs/README.md (13 links)
-- ✅ docs/sessions/README.md (12 links)
+- ✅ docs/readme.md (13 links)
+- ✅ docs/sessions/readme.md (12 links)
 - ✅ README.md (external links)
-- ✅ TODO.md (5 links)
+- ✅ todo.md (5 links)
 
 All internal markdown links tested and working.
 
@@ -115,9 +115,9 @@ All internal markdown links tested and working.
 ### Content Updates
 - Updated test counts from 178 to 214 in:
   - README.md
-  - docs/README.md
-- Fixed reference in TODO.md to moved error handling plan
-- Added sessions link to docs/README.md
+  - docs/readme.md
+- Fixed reference in todo.md to moved error handling plan
+- Added sessions link to docs/readme.md
 
 ### Verification
 - Verified all 30 documentation files exist
@@ -229,7 +229,7 @@ Update documentation when:
 
 ### Update Checklist
 When updating documentation:
-- [ ] Update test counts in README.md and docs/README.md
+- [ ] Update test counts in README.md and docs/readme.md
 - [ ] Update feature lists if features added
 - [ ] Add session summary if significant work completed
 - [ ] Verify all links still work
@@ -240,7 +240,7 @@ When updating documentation:
 ## Documentation Access
 
 ### For Users
-Start here: [docs/README.md](README.md)
+Start here: [docs/readme.md](readme.md)
 - Quick links to getting started
 - Configuration guide
 - Troubleshooting

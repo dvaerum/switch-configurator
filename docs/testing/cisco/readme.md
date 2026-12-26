@@ -69,7 +69,7 @@ nix develop --command bash -c "cargo test --lib vendors::cisco::tests"
 
 ## Related Documentation
 
-- [Cisco Vendor Implementation](../../development/architecture.md#cisco-catalyst-9300)
+- [Architecture, including the vendor implementations](../../development/architecture.md#architecture)
 - [State-Aware Implementation](../../development/state-aware-implementation.md)
 - [Configuration Guide](../../guides/configuration.md)
 

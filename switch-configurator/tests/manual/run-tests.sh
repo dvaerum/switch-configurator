@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Manual Test Execution Script
 # This script helps execute the 20 manual tests systematically
-# See docs/testing/MANUAL-TESTING-PLAN.md for full test descriptions
+# See docs/testing/manual-testing-plan.md for full test descriptions
 
 set -e
 
@@ -119,7 +119,7 @@ run_test() {
 
 # Main test execution
 echo -e "${GREEN}╔══════════════════════════════════════════╗${NC}"
-echo -e "${GREEN}║  Manual Test Suite for TODO.md Tasks    ║${NC}"
+echo -e "${GREEN}║  Manual Test Suite for todo.md Tasks    ║${NC}"
 echo -e "${GREEN}╚══════════════════════════════════════════╝${NC}"
 echo ""
 echo "Target Switch: $SWITCH_HOSTNAME"

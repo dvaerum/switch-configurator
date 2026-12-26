@@ -1,6 +1,6 @@
-# Manual Testing Plan - TODO.md Task Verification
+# Manual Testing Plan - todo.md Task Verification
 
-**Purpose**: Verify all 5 completed TODO.md tasks work correctly in production scenarios
+**Purpose**: Verify all 5 completed todo.md tasks work correctly in production scenarios
 **Target**: Real hardware switches (Aruba recommended for most complete testing)
 **Estimated Time**: 4-6 hours for complete test suite
 **Prerequisites**: Access to at least one Aruba switch for comprehensive testing
@@ -33,7 +33,7 @@ All test configurations should be created in: `tests/manual/configs/`
 ## Task 1: Aruba Port Mirroring - 4 Tests
 
 ### Test 1.1: Four Source Ports Mirror Configuration
-**Objective**: Verify all 4 source ports get monitor commands (the original TODO.md bug report)
+**Objective**: Verify all 4 source ports get monitor commands (the original todo.md bug report)
 
 **Test Config**: `tests/manual/configs/mirror-four-sources.yaml`
 ```yaml
@@ -644,7 +644,7 @@ switches:
 ---
 
 ### Test 5.3: Type Mismatch - source_ports String vs Array
-**Objective**: Verify enhanced error for the TODO.md example case
+**Objective**: Verify enhanced error for the todo.md example case
 
 **Test Config**: `tests/manual/configs/errors/type-mismatch.yaml`
 ```yaml
@@ -677,7 +677,7 @@ switches:
 - ✅ Helpful tip: "source_ports must be an array, not a string"
 - ✅ Shows correct format: `["33", "34", "35", "36"]`
 
-**Pass Criteria**: This is THE example from TODO.md - must show enhanced error
+**Pass Criteria**: This is THE example from todo.md - must show enhanced error
 
 ---
 
@@ -821,7 +821,7 @@ switches:  # Line 3
 1. Reset switch to clean state if needed
 2. Compile test results
 3. Report any failures or issues
-4. Update TODO.md if issues found
+4. Update todo.md if issues found
 
 ---
 
@@ -862,7 +862,7 @@ Create file: `docs/testing/manual-test-results.md`
 ## Task 5: Error Handling
 - [ ] Test 5.1: Missing management_ip - PASS/FAIL - Notes:
 - [ ] Test 5.2: Missing credentials - PASS/FAIL - Notes:
-- [ ] Test 5.3: Type Mismatch (TODO.md case) - PASS/FAIL - Notes:
+- [ ] Test 5.3: Type Mismatch (todo.md case) - PASS/FAIL - Notes:
 - [ ] Test 5.4: Invalid Enum - PASS/FAIL - Notes:
 - [ ] Test 5.5: Multi-Config Error - PASS/FAIL - Notes:
 - [ ] Test 5.6: Line Numbers - PASS/FAIL - Notes:
@@ -882,7 +882,7 @@ For the test suite to PASS overall:
 1. **All Task 1 tests pass** - Port mirroring works as documented
 2. **All Task 2 tests pass** - Port name cleanup works correctly
 3. **Test 3.3 and 4.1 FAIL correctly** - Validation catches errors
-4. **Test 5.3 MUST pass** - This is the TODO.md example case
+4. **Test 5.3 MUST pass** - This is the todo.md example case
 5. **All error messages are helpful** - Not just technical errors
 
 ---
@@ -890,7 +890,7 @@ For the test suite to PASS overall:
 ## Priority Testing Order
 
 ### High Priority (Must Test First)
-1. Test 5.3 - Type Mismatch (the TODO.md example)
+1. Test 5.3 - Type Mismatch (the todo.md example)
 2. Test 1.1 - Four Source Ports (the original bug report)
 3. Test 2.1 - Port Name Cleanup
 4. Test 4.1 - VLAN Validation
@@ -964,4 +964,4 @@ Add 1-2 hours for setup, documentation, and cleanup = **4-6 hours total**
 
 ---
 
-*This manual test plan verifies that all 5 completed TODO.md tasks work correctly in production scenarios with real hardware.*
+*This manual test plan verifies that all 5 completed todo.md tasks work correctly in production scenarios with real hardware.*

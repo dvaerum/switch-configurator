@@ -36,7 +36,7 @@
 - Unit tests: 24/24 passing
 - Total project tests: 178/178 passing
 
-See [Cisco Testing Documentation](testing/cisco/README.md) for details.
+See [Cisco Testing Documentation](testing/cisco/readme.md) for details.
 
 ### ✅ Documentation Organization
 **Status**: Complete

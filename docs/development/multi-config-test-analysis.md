@@ -1,6 +1,6 @@
 # Multi-Config Merge Test Coverage Analysis
 
-> **Note**: This is a historical analysis document. File paths referenced may have been reorganized. See current structure in `docs/PROJECT-STRUCTURE.md`.
+> **Note**: This is a historical analysis document. File paths referenced may have been reorganized. See current structure in `docs/project-structure.md`.
 
 ## Executive Summary
 
@@ -105,7 +105,7 @@ Four tests explicitly document the discrepancy:
 
 The multi-config merge system has a **fundamental architecture mismatch**:
 
-**Intended Design** (per CODE_CHANGES_NEEDED.md):
+**Intended Design** (per code-changes-needed.md):
 ```
 1. Parse configs individually (identity fields optional)
 2. Merge configs together
@@ -157,7 +157,7 @@ This defeats the purpose of multi-config merge!
 
 ### Priority 1: Optional Identity Fields (The Core Feature!)
 
-These tests CANNOT be written until the code changes in CODE_CHANGES_NEEDED.md are implemented:
+These tests CANNOT be written until the code changes in code-changes-needed.md are implemented:
 
 #### Test 1: Hostname Only in Main Config
 ```rust
@@ -189,7 +189,7 @@ fn test_hostname_only_in_main_config_should_succeed() {
 ```
 
 **Current Status**: ❌ **Cannot write** - fields not optional
-**Why Missing**: Code doesn't support this yet (requires CODE_CHANGES_NEEDED.md)
+**Why Missing**: Code doesn't support this yet (requires code-changes-needed.md)
 
 #### Test 2: Model Only in Folder Config
 ```rust
@@ -403,7 +403,7 @@ fn test_helper_methods_panic_on_missing_fields() {
 }
 ```
 
-**Current Status**: ❌ **Missing** - Would test CODE_CHANGES_NEEDED.md helper methods
+**Current Status**: ❌ **Missing** - Would test code-changes-needed.md helper methods
 
 ## Test Architecture Issues
 
@@ -461,7 +461,7 @@ fn test_missing_credentials_in_all_configs_should_fail()
 ### Why The Discrepancy Exists
 
 1. **Documentation was updated** (CLAUDE.md) to reflect intended behavior
-2. **Code changes were stashed** (CODE_CHANGES_NEEDED.md documents them)
+2. **Code changes were stashed** (code-changes-needed.md documents them)
 3. **Tests were not updated** to reflect the intended behavior
 4. **Tests continue to pass** because they test the OLD behavior
 
@@ -473,7 +473,7 @@ Based on the codebase evidence:
 2. **User Feedback**: "Should be able to omit identity fields in folder configs"
 3. **Documentation Update**: CLAUDE.md updated to reflect new design
 4. **Code Attempt**: Tried to implement, hit ~45 compilation errors, stashed changes
-5. **Documentation of Changes**: Created CODE_CHANGES_NEEDED.md
+5. **Documentation of Changes**: Created code-changes-needed.md
 6. **Test Suite**: Never updated to reflect new requirements
 7. **Real-World Test**: User manually tested, discovered it doesn't work, had to use workaround
 
@@ -533,7 +533,7 @@ tests/fixtures/multi-config/
 
 ### Phase 3: Implement Code Changes
 
-Follow CODE_CHANGES_NEEDED.md:
+Follow code-changes-needed.md:
 1. Make fields `Option<>` in models.rs
 2. Add helper methods
 3. Update validation logic
@@ -579,7 +579,7 @@ Test the complete flow:
 
 ### Technical Debt Quantification
 
-- **~45 compilation errors** to fix (per CODE_CHANGES_NEEDED.md)
+- **~45 compilation errors** to fix (per code-changes-needed.md)
 - **15 missing tests** identified
 - **32 existing tests** may need updates
 - **All test fixtures** need optional-field variants
@@ -592,7 +592,7 @@ Test the complete flow:
 1. **Clarify Documentation** (1 hour)
    - Add "Current Limitation" section to CLAUDE.md
    - Explicitly state identity fields are currently required
-   - Link to CODE_CHANGES_NEEDED.md for tracking
+   - Link to code-changes-needed.md for tracking
 
 2. **Add Failing Tests** (4 hours)
    - Write 5 tests for optional identity fields
@@ -608,7 +608,7 @@ Test the complete flow:
 4. **Implement Optional Fields** (2-3 days)
    - Resume from git stash or reimplement
    - Fix ~45 compilation errors
-   - Follow CODE_CHANGES_NEEDED.md
+   - Follow code-changes-needed.md
 
 5. **Enable Tests** (1 day)
    - Remove `#[ignore]` from optional field tests

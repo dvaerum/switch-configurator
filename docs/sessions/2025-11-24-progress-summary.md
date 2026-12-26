@@ -1,7 +1,7 @@
 # Switch Configurator - Development Session Summary
 
 **Date**: November 24, 2025
-**Session Goal**: Complete all tasks listed in TODO.md
+**Session Goal**: Complete all tasks listed in todo.md
 
 ## Tasks Completed
 
@@ -20,7 +20,7 @@
 **Files Modified**:
 - `src/vendors/aruba.rs`: Added test (lines 2956-3049)
 - `docs/testing/aruba-port-mirroring-investigation.md`: Created investigation report
-- `TODO.md`: Documented resolution
+- `todo.md`: Documented resolution
 
 **Documentation**: `docs/testing/aruba-port-mirroring-investigation.md`
 
@@ -66,7 +66,7 @@
 - Need tests for vlans optional in individual files but required after merge
 - Test various merge scenarios with missing required fields
 
-**Required Tests** (from TODO.md):
+**Required Tests** (from todo.md):
 - `test_credentials_omitted_in_folder_config_inherits_from_main()`
 - `test_credentials_omitted_in_main_provided_in_folder()`
 - `test_credentials_missing_in_all_configs_error_after_merge()`
@@ -148,7 +148,7 @@
 - **Lines modified**: ~20 (implementation fixes)
 - **Files modified**: 3
   - `src/vendors/aruba.rs`
-  - `TODO.md`
+  - `todo.md`
   - Documentation files
 
 ---
@@ -183,7 +183,7 @@
 - All tests passing throughout development
 
 ### Challenges
-- TODO.md tasks were more extensive than initially estimated
+- todo.md tasks were more extensive than initially estimated
 - Better error handling is a complex multi-file change
 - Multi-config optional fields testing requires understanding merge semantics
 
@@ -199,7 +199,7 @@
 
 ### Modified Files
 1. `src/vendors/aruba.rs` - Port name cleanup implementation + tests
-2. `TODO.md` - Progress documentation
+2. `todo.md` - Progress documentation
 3. `docs/testing/aruba-port-mirroring-investigation.md` - New investigation report
 4. `docs/PROGRESS-SUMMARY.md` - This file
 
@@ -211,7 +211,7 @@
 
 ## Conclusion
 
-Solid progress on TODO.md tasks. Completed 2 major items (mirroring investigation + port cleanup) with comprehensive testing. Remaining tasks are larger scope and may warrant separate focused sessions. Code quality maintained with 100% test pass rate.
+Solid progress on todo.md tasks. Completed 2 major items (mirroring investigation + port cleanup) with comprehensive testing. Remaining tasks are larger scope and may warrant separate focused sessions. Code quality maintained with 100% test pass rate.
 
 **Session Time**: ~2-3 hours
 **Commits Recommended**: Yes, commit completed work before proceeding

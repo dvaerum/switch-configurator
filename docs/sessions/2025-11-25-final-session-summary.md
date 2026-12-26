@@ -1,8 +1,8 @@
 # Final Session Summary - November 24-25, 2025
 
-## Mission Accomplished: 4/5 TODO.md Tasks Completed ✅
+## Mission Accomplished: 4/5 todo.md Tasks Completed ✅
 
-This session successfully completed **4 out of 5 major TODO.md tasks** with comprehensive testing, documentation, and proper error handling.
+This session successfully completed **4 out of 5 major todo.md tasks** with comprehensive testing, documentation, and proper error handling.
 
 ---
 
@@ -21,7 +21,7 @@ This session successfully completed **4 out of 5 major TODO.md tasks** with comp
 **Deliverables**:
 - 1 comprehensive test: `test_port_mirroring_four_source_ports()`
 - Investigation report: `docs/testing/aruba-port-mirroring-investigation.md`
-- Updated TODO.md with resolution details
+- Updated todo.md with resolution details
 
 **Outcome**: Confirmed no bug exists in current codebase
 
@@ -56,7 +56,7 @@ This session successfully completed **4 out of 5 major TODO.md tasks** with comp
 **Status**: Tests Added with Analysis
 **Commit**: `e805da4`
 
-**Key Discovery**: Credentials is already **required at parse time** (not optional as TODO.md expected). To achieve TODO.md vision requires schema change: `credentials: Credentials` → `credentials: Option<Credentials>`
+**Key Discovery**: Credentials is already **required at parse time** (not optional as todo.md expected). To achieve todo.md vision requires schema change: `credentials: Credentials` → `credentials: Option<Credentials>`
 
 **Tests Added (6 tests)**:
 1. `test_missing_credentials_in_all_configs_should_fail` - `#[ignore]` for future
@@ -72,7 +72,7 @@ This session successfully completed **4 out of 5 major TODO.md tasks** with comp
 
 **Documentation**:
 - `docs/testing/multi-config-optional-fields-analysis.md` - Comprehensive analysis
-- Documents current behavior vs TODO.md expectations
+- Documents current behavior vs todo.md expectations
 - Provides roadmap for schema changes
 
 **Outcome**: Test infrastructure ready for future validation work
@@ -279,7 +279,7 @@ All completed work is production-ready:
 4. **Documentation Concurrent**: Wrote docs during implementation, not after
 
 ### Discoveries
-1. **Credentials Already Required**: TODO.md expectations didn't match schema reality
+1. **Credentials Already Required**: todo.md expectations didn't match schema reality
 2. **Many Test Fixtures Had Empty VLANs**: Validation caught this systematically
 3. **Error Chain Formatting**: `{:#}` format shows full error context
 
@@ -308,7 +308,7 @@ All completed work is production-ready:
 - `docs/FINAL-SESSION-SUMMARY.md` (this file)
 
 ### Configuration Files
-- `TODO.md` - Updated with 3 completion sections + 1 remaining task
+- `todo.md` - Updated with 3 completion sections + 1 remaining task
 
 ---
 
@@ -330,7 +330,7 @@ All completed work is production-ready:
 
 ## Conclusion
 
-Highly productive session with **4 out of 5 TODO.md tasks completed** (80% completion rate). All work is production-ready with comprehensive testing and documentation.
+Highly productive session with **4 out of 5 todo.md tasks completed** (80% completion rate). All work is production-ready with comprehensive testing and documentation.
 
 The remaining task (Better Error Handling) is a large-scope refactoring that appropriately requires dedicated focus in a future session.
 

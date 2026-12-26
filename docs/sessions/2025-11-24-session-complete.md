@@ -2,7 +2,7 @@
 
 ## Overview
 
-Successfully completed 3 major TODO.md tasks with comprehensive testing and documentation. All work committed in 2 well-documented commits.
+Successfully completed 3 major todo.md tasks with comprehensive testing and documentation. All work committed in 2 well-documented commits.
 
 ---
 
@@ -29,7 +29,7 @@ interface 36 → monitor all both mirror 1 → exit
 **Files**:
 - `src/vendors/aruba.rs`: Added test (lines 2956-3049)
 - `docs/testing/aruba-port-mirroring-investigation.md`: Investigation report
-- `TODO.md`: Marked as resolved
+- `todo.md`: Marked as resolved
 
 **Commit**: `3d3926e` - "Complete TODO tasks: Aruba mirroring investigation and port name cleanup"
 
@@ -66,7 +66,7 @@ interface 36 → monitor all both mirror 1 → exit
 
 **Status**: 6 tests added (4 passing, 2 ignored for future), comprehensive analysis documented
 
-**Key Finding**: Credentials is already **required at parse time** (not optional as TODO.md expected). Schema change needed to achieve "optional in files, required after merge" behavior.
+**Key Finding**: Credentials is already **required at parse time** (not optional as todo.md expected). Schema change needed to achieve "optional in files, required after merge" behavior.
 
 **Tests Added**:
 1. `test_missing_credentials_in_all_configs_should_fail` - `#[ignore]` for future
@@ -88,10 +88,10 @@ tests/fixtures/multi-config/missing-vlans-all/
 ```
 
 **Analysis Document**: `docs/testing/multi-config-optional-fields-analysis.md`
-- Documents current behavior vs TODO.md expectations
+- Documents current behavior vs todo.md expectations
 - Explains why schema change needed: `credentials: Credentials` → `credentials: Option<Credentials>`
 - Provides recommendations for post-merge validation
-- Outlines path forward for completing TODO.md vision
+- Outlines path forward for completing todo.md vision
 
 **Files**:
 - `tests/multi_config_tests.rs`: 6 new tests (lines 435-590)
@@ -122,7 +122,7 @@ tests/fixtures/multi-config/missing-vlans-all/
 - **Investigation Reports**: 1
 - **Analysis Documents**: 1
 - **Progress Summaries**: 2
-- **TODO.md Updates**: 3 sections added
+- **todo.md Updates**: 3 sections added
 
 ---
 
@@ -146,7 +146,7 @@ tests/fixtures/multi-config/missing-vlans-all/
 
 ---
 
-## ⏭️ Remaining TODO.md Tasks
+## ⏭️ Remaining todo.md Tasks
 
 ### Large Scope (Deferred)
 
@@ -204,13 +204,13 @@ tests/fixtures/multi-config/missing-vlans-all/
 - `docs/testing/multi-config-optional-fields-analysis.md` - Analysis
 - `docs/PROGRESS-SUMMARY.md` - Session progress (commit 1)
 - `docs/SESSION-COMPLETE.md` - This file (final summary)
-- `TODO.md` - Updated with completions
+- `todo.md` - Updated with completions
 
 ---
 
 ## 🎯 Session Goals vs Achievements
 
-**Goal**: Complete all tasks listed in TODO.md
+**Goal**: Complete all tasks listed in todo.md
 
 **Achieved**:
 - ✅ Task #1: Aruba port mirroring investigation (resolved - no bug)
@@ -245,7 +245,7 @@ tests/fixtures/multi-config/missing-vlans-all/
 
 ## 🎉 Conclusion
 
-Highly productive session with solid progress on TODO.md tasks. Completed 3 major items with comprehensive testing (206 tests, 100% pass rate). Discovered important architectural findings (credentials already required at parse time) that clarify remaining work.
+Highly productive session with solid progress on todo.md tasks. Completed 3 major items with comprehensive testing (206 tests, 100% pass rate). Discovered important architectural findings (credentials already required at parse time) that clarify remaining work.
 
 Remaining 2 tasks are large-scope items requiring schema changes and multi-file refactoring - appropriately deferred for focused attention in future sessions.
 

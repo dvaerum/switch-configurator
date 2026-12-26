@@ -5,7 +5,7 @@
 
 ## Summary
 
-Added comprehensive tests for multi-config optional fields behavior. Discovered that `credentials` is currently **required at parse time** (not optional), which differs from TODO.md expectations.
+Added comprehensive tests for multi-config optional fields behavior. Discovered that `credentials` is currently **required at parse time** (not optional), which differs from todo.md expectations.
 
 ## Current Behavior
 
@@ -89,11 +89,11 @@ tests/fixtures/multi-config/missing-vlans-all/
 ## Findings
 
 ### 1. Credentials Already Validated at Parse Time
-**TODO.md** suggested credentials should be "optional in individual files, required after merge."
+**todo.md** suggested credentials should be "optional in individual files, required after merge."
 
 **Reality**: Credentials is NOT optional - it's a required field in the `SwitchConfig` struct. Any YAML file defining a switch MUST include credentials.
 
-**Implication**: To achieve the TODO.md goal, need schema change:
+**Implication**: To achieve the todo.md goal, need schema change:
 ```rust
 // Current (parse-time required)
 pub credentials: Credentials,
@@ -120,7 +120,7 @@ Fields with `#[serde(default)]` work as expected:
 
 ### Short Term (Current Session)
 - ✅ Tests added and passing (24/24 pass, 2 ignored for future)
-- ✅ Documented current behavior vs TODO.md expectations
+- ✅ Documented current behavior vs todo.md expectations
 - ✅ Created test fixtures for future validation work
 
 ### Medium Term (Separate Task)
@@ -147,7 +147,7 @@ Fields with `#[serde(default)]` work as expected:
   - All ports reference defined VLANs (already done)
   - Switch model matches actual hardware capabilities
 
-## Related TODO.md Tasks
+## Related todo.md Tasks
 
 - ✅ Task #3: Create unit tests for multi-config optional fields - **COMPLETED**
 - ⏭️ Task #4: Better error handling - **LARGE TASK, DEFERRED**
@@ -171,6 +171,6 @@ test result: ok. 24 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out
 
 ## Conclusion
 
-Tests successfully added to document current behavior and prepare for future post-merge validation work. Discovered that credentials is already required at parse time, which differs from TODO.md expectations. To achieve the desired "optional in files, required after merge" behavior, a schema change is required first.
+Tests successfully added to document current behavior and prepare for future post-merge validation work. Discovered that credentials is already required at parse time, which differs from todo.md expectations. To achieve the desired "optional in files, required after merge" behavior, a schema change is required first.
 
 The test infrastructure is now in place to validate post-merge behavior once the schema changes are implemented.

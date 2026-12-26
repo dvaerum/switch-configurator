@@ -1,6 +1,6 @@
 # Manual Test Suite
 
-This directory contains manual test configurations for verifying the TODO.md tasks on real hardware.
+This directory contains manual test configurations for verifying the todo.md tasks on real hardware.
 
 ## Overview
 
@@ -29,7 +29,7 @@ tests/manual/
 ### Task 1: Port Mirroring (4 tests)
 Verifies Cisco port mirroring (SPAN) with multiple source ports.
 
-- **Test 1.1**: Four source ports - THE TODO.md example
+- **Test 1.1**: Four source ports - THE todo.md example
 - **Test 1.2**: Four sources idempotency (run twice, no changes)
 - **Test 1.3**: Direction change (rx → both)
 - **Test 1.4**: Mirror removed (clean deletion)
@@ -69,7 +69,7 @@ Verifies helpful error messages with field paths, line numbers, and tips.
 
 - **Test 5.1**: Missing `management_ip` error
 - **Test 5.2**: Missing `credentials` error
-- **Test 5.3**: Type mismatch - `source_ports` string vs array (THE TODO.md example!)
+- **Test 5.3**: Type mismatch - `source_ports` string vs array (THE todo.md example!)
 - **Test 5.4**: Invalid enum - `wrong_mode` vs `access`/`trunk`
 - **Test 5.5**: Multi-config error shows file path
 - **Test 5.6**: Line number accuracy test
@@ -110,7 +110,7 @@ The script will:
 ### 3. Run Individual Tests
 
 ```bash
-# Task 1, Test 1: Four source ports (the TODO.md example!)
+# Task 1, Test 1: Four source ports (the todo.md example!)
 cargo run -- \
   --config-file tests/manual/configs/task1-mirroring/1.1-four-sources.yaml \
   --one-off \
@@ -217,8 +217,8 @@ Skipped: 0
 
 ## Related Documentation
 
-- **Full Test Plan**: `docs/testing/MANUAL-TESTING-PLAN.md` - Detailed test descriptions
-- **TODO Tasks**: `TODO.md` - Original task requirements
+- **Full Test Plan**: `docs/testing/manual-testing-plan.md` - Detailed test descriptions
+- **TODO Tasks**: `todo.md` - Original task requirements
 - **Error Handling**: `docs/sessions/2025-11-25-error-handling-plan.md` - Implementation details
 - **Multi-Config**: `AGENTS.md` (Multi-Config Merge System section) - Multi-config documentation
 

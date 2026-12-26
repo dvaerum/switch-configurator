@@ -1,6 +1,6 @@
 # Test 5.3: Type Mismatch - source_ports String vs Array
-# Objective: Verify enhanced error for THE TODO.md example case!
-# THIS IS THE MOST IMPORTANT ERROR TEST - THE EXACT TODO.md EXAMPLE
+# Objective: Verify enhanced error for THE todo.md example case!
+# THIS IS THE MOST IMPORTANT ERROR TEST - THE EXACT todo.md EXAMPLE
 # This should FAIL with the enhanced error message showing helpful tips
 
 switches:

@@ -3854,7 +3854,7 @@ snmp-server host 192.168.1.1 community "public"
 
     #[test]
     fn test_port_mirroring_four_source_ports() {
-        // Test for the bug described in TODO.md:
+        // Test for the bug described in todo.md:
         // Port mirroring with 4 source ports (33, 34, 35, 36) and destination port 42
         // All 4 source ports should have the monitor command applied
         // This test verifies the fix: monitor commands are now in port config, not mirror config

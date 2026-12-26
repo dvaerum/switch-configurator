@@ -30,7 +30,7 @@ Multi-vendor network switch configurator with state-aware, idempotent configurat
 - **[AGENTS.md](../AGENTS.md)** - Development guidance for AI assistants (comprehensive architecture reference)
 
 ### 🧪 Testing
-- **[Cisco Testing Documentation](testing/cisco/README.md)** - Hardware and unit test results
+- **[Cisco Testing Documentation](testing/cisco/readme.md)** - Hardware and unit test results
 - **[Session Summaries](sessions/)** - Development session summaries and implementation plans
 - 419 total tests (100% passing)
 - Hardware validation on real switches

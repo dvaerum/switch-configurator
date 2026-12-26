@@ -34,7 +34,7 @@ switch-configurator/
 │   └── watcher/ - File watching
 │
 ├── 📁 docs/ - Documentation (30+ files)
-│   ├── TODO.md - Task list and follow-ups
+│   ├── todo.md - Task list and follow-ups
 │   ├── guides/ - User guides
 │   ├── reference/ - API/CLI reference
 │   ├── deployment/ - Deployment guides
@@ -367,10 +367,10 @@ Returns appropriate vendor implementation based on `SwitchModel`.
 ### Structure
 ```
 docs/
-├── README.md - Documentation index
-├── DOCUMENTATION-STATUS.md - Completeness tracking
+├── readme.md - Documentation index
+├── documentation-status.md - Completeness tracking
 ├── known-issues.md - Known bugs
-├── PROJECT-STRUCTURE.md - This file
+├── project-structure.md - This file
 │
 ├── guides/ - User-facing documentation
 │   ├── getting-started.md
@@ -395,15 +395,15 @@ docs/
 │   └── ... (7 more)
 │
 ├── testing/ - Test documentation
-│   ├── MANUAL-TESTING-PLAN.md
+│   ├── manual-testing-plan.md
 │   ├── aruba-port-mirroring-investigation.md ✨ NEW
 │   └── cisco/
-│       ├── README.md
+│       ├── readme.md
 │       ├── hardware-testing-complete.md
 │       └── ... (3 more)
 │
 └── sessions/ - Session notes
-    ├── README.md
+    ├── readme.md
     └── 2025-11-25-*.md (6 files)
 ```
 
@@ -709,8 +709,8 @@ dbc16a9 - Document port mirroring bug fix and add hardware validation tools
 - **Main Documentation**: `README.md`
 - **AI Context**: `CLAUDE.md`
 - **Architecture**: `docs/development/architecture.md`
-- **Test Coverage**: `TEST_COVERAGE_ANALYSIS.md`
-- **Todo List**: `docs/TODO.md`
+- **Test Coverage**: `test-coverage-analysis.md`
+- **Todo List**: `docs/todo.md`
 
 ---
 

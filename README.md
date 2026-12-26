@@ -80,7 +80,7 @@ switch-configurator --config-file main.yaml --config-folder /etc/switch-configs/
 
 ## Documentation
 
-📘 **[Complete Documentation](docs/README.md)** - Start here
+📘 **[Complete Documentation](docs/readme.md)** - Start here
 
 ### Guides
 - **[Getting Started](docs/guides/getting-started.md)** - Installation and first steps
@@ -247,7 +247,7 @@ cargo fmt
 - API endpoint tests
 - Hardware validation on real switches
 
-See [Cisco Testing Documentation](docs/testing/cisco/README.md) for detailed test results.
+See [Cisco Testing Documentation](docs/testing/cisco/readme.md) for detailed test results.
 
 ## Contributing
 

@@ -1,6 +1,6 @@
 # Test 1.1: Four Source Ports Mirror Configuration
-# Objective: Verify all 4 source ports get monitor commands (original TODO.md bug)
-# This is THE test case from the TODO.md bug report!
+# Objective: Verify all 4 source ports get monitor commands (original todo.md bug)
+# This is THE test case from the todo.md bug report!
 
 switches:
   - id: test-mirror-01

@@ -443,7 +443,7 @@ mod multi_config_tests {
     // Tests for Optional Fields Post-Merge Validation
     // ============================================================================
     // These tests verify behavior when required fields (credentials, vlans) are
-    // missing after multi-config merge. According to TODO.md, these should be
+    // missing after multi-config merge. According to todo.md, these should be
     // validated AFTER merge, not during individual file parsing.
     // ============================================================================
 
