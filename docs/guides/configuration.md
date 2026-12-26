@@ -623,7 +623,7 @@ switches:
     hostname: my-switch
     # ... other fields ...
     settings:
-      ssh_timeout_secs: 30    # SSH connection timeout (default: 30)
+      ssh_timeout_secs: 30    # SSH connection timeout, per jump host and for the switch (default: 30)
       max_retries: 3          # Connection retry attempts (default: 3)
       turn_warn_after_secs: 600  # Warn when the console turn is held longer (default: 600; see docs/reference/api.md#metrics)
       enforce_port_config: false  # Reset unconfigured ports to defaults (default: false)

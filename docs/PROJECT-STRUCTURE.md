@@ -181,14 +181,13 @@ All vendors work with this enum transparently.
 **Jump Host Session Management**
 
 **Key Features**:
-- TCP port forwarding (localhost → jump host → target)
+- Forwarding through the jump host (`direct-tcpip`) as an in-memory stream; nothing listens locally
 - Authentication fallback (SSH key → password)
-- Bidirectional data proxy (tokio::select!)
 - Arc<Mutex<Handle>> for async task sharing
 
 **Methods**:
-- `connect()` - Establish jump host connection
-- `create_port_forward()` - Set up TCP proxy on random port
+- `connect()` - Log in to a jump host over a given stream
+- `open_forward()` - Open the stream to the next hop or the target
 - `authenticate()` - Try SSH key first, fallback to password
 
 #### ssh/jump_host_parser.rs (196 lines) ✨ NEW
@@ -205,17 +204,19 @@ All vendors work with this enum transparently.
 **Methods**:
 - `parse_host_string()` - Extract user, host, port
 - `resolve_jump_host()` - Apply precedence rules
-- `validate_jump_host_chain()` - Validate chain consistency
 
 #### ssh/jump_chain.rs (167 lines) ✨ NEW
 **Multi-Hop Jump Chain Management**
 
 **Purpose**: Manage chains like `local → jump1 → jump2 → switch`
 
+Each hop's SSH session runs through the previous hop's forward, and the switch
+session through the last one's. `ssh_timeout_secs` applies to each hop and to
+the switch separately.
+
 **Methods**:
-- `establish()` - Connect all hops sequentially
-- `get_final_endpoint()` - Return localhost:port for target connection
-- `disconnect()` - Close all sessions in reverse order
+- `establish()` - Connect all hops sequentially, return the stream to the target
+- `disconnect()` - Close all sessions, farthest first
 
 #### ssh/jump_host_tests.rs
 **Unit tests for jump host functionality**

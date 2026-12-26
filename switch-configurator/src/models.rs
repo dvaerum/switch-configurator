@@ -1322,7 +1322,7 @@ pub struct JumpHost {
     pub host: String,
 
     /// Optional username override
-    /// Precedence: explicit username > host-embedded username > target username
+    /// Precedence: explicit username > host-embedded username > $USER > target username
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
 

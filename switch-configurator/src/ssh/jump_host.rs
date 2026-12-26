@@ -3,17 +3,19 @@ use russh::client;
 use russh_keys::key;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
 use tracing::{debug, info, warn};
 use crate::models::ResolvedJumpHost;
 use crate::ssh::IO_TIMEOUT;
 
+/// How long a forward may take to deliver what the next hop sent last.
+const FORWARD_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 pub struct JumpHostSession {
     session: Arc<tokio::sync::Mutex<russh::client::Handle<Handler>>>,
     info: ResolvedJumpHost,
-    /// Task carrying the port forward. It holds `session`, so it has to be
-    /// aborted for the session to close: it may still be waiting for a
-    /// connection that never came.
+    /// Task carrying the forward to the next hop. It holds `session`, so it has
+    /// to be aborted for the session to close.
     forwarder: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -41,9 +43,13 @@ impl client::Handler for Handler {
 }
 
 impl JumpHostSession {
-    /// Connect to a jump host with authentication fallback
-    /// Priority: SSH key -> Password
-    pub async fn connect(resolved: ResolvedJumpHost) -> Result<Self> {
+    /// Log in to a jump host over `stream`: a TCP connection for the first hop,
+    /// the previous hop's forward for the others.
+    /// Authentication priority: SSH key -> Password
+    pub async fn connect<S>(resolved: ResolvedJumpHost, stream: S) -> Result<Self>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         info!(
             "Connecting to jump host {}@{}:{}",
             resolved.username, resolved.hostname, resolved.port
@@ -68,9 +74,9 @@ impl JumpHostSession {
         ]);
         let handler = Handler;
 
-        let mut session = russh::client::connect(
+        let mut session = russh::client::connect_stream(
             Arc::new(config),
-            (&resolved.hostname[..], resolved.port),
+            stream,
             handler,
         )
         .await
@@ -193,121 +199,75 @@ impl JumpHostSession {
             .context("Password authentication failed")
     }
 
-    /// Create a TCP port forward through this jump host
-    /// Returns the local port number that forwards to target_host:target_port
-    pub async fn create_port_forward(
-        &mut self,
-        target_host: &str,
-        target_port: u16,
-    ) -> Result<u16> {
-        debug!(
-            "Creating port forward through {} to {}:{}",
-            self.info.hostname, target_host, target_port
+    /// Open a forward through this jump host to `target_host:target_port`, as
+    /// the stream the next SSH session runs over.
+    pub async fn open_forward(&mut self, target_host: &str, target_port: u16) -> Result<DuplexStream> {
+        let via = format!(
+            "{}:{} through jump host {}:{}",
+            target_host, target_port, self.info.hostname, self.info.port
         );
-
-        // Bind TCP listener on random port
-        let listener = TcpListener::bind("127.0.0.1:0")
+        let mut channel = self
+            .session
+            .lock()
             .await
-            .context("Failed to bind TCP listener for port forward")?;
+            .channel_open_direct_tcpip(target_host, target_port as u32, "127.0.0.1", 0)
+            .await
+            .with_context(|| format!("Opening a connection to {} failed", via))?;
 
-        let local_addr = listener.local_addr()
-            .context("Failed to get local address")?;
-        let local_port = local_addr.port();
-
-        // Clone session Arc for background task
-        let session = Arc::clone(&self.session);
-        let target_host_str = target_host.to_string();
-        let target_host_clone = target_host_str.clone();
-        let jump_host = self.info.hostname.clone();
-        let jump_host_name = jump_host.clone();
-
-        // Spawn background task to handle port forwarding
-        let forwarder = tokio::spawn(async move {
-            // Accept ONE connection (for the target SSH connection)
-            match listener.accept().await {
-                Ok((mut tcp_stream, _)) => {
-                    debug!("Accepted connection on localhost:{}", local_port);
-
-                    // Create SSH channel to target
-                    let session_guard = session.lock().await;
-                    let via = format!("{}:{} via jump host {}", target_host_clone, target_port, jump_host_name);
-                    match crate::ssh::bounded(
-                        IO_TIMEOUT,
-                        &format!("Opening SSH channel to {}", via),
-                        session_guard.channel_open_direct_tcpip(
-                            &target_host_clone,
-                            target_port as u32,
-                            "127.0.0.1",
-                            local_port as u32,
-                        ),
-                    ).await {
-                        Ok(mut channel) => {
-                            debug!("SSH channel created to {}:{}", target_host_clone, target_port);
-
-                            // Forward data bidirectionally
-                            let mut buf_tcp = vec![0u8; 8192];
-
-                            loop {
-                                tokio::select! {
-                                    // TCP -> SSH
-                                    result = tcp_stream.read(&mut buf_tcp) => {
-                                        match result {
-                                            Ok(0) => break, // EOF
-                                            Ok(n) => {
-                                                let what = format!("SSH write to {}", via);
-                                                if let Err(e) = crate::ssh::bounded(IO_TIMEOUT, &what, channel.data(&buf_tcp[..n])).await {
-                                                    warn!("{:#}", e);
-                                                    break;
-                                                }
-                                            }
-                                            Err(e) => {
-                                                warn!("TCP read error: {}", e);
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    // SSH -> TCP
-                                    msg = channel.wait() => {
-                                        match msg {
-                                            Some(russh::ChannelMsg::Data { data }) => {
-                                                if let Err(e) = tcp_stream.write_all(&data).await {
-                                                    warn!("TCP write error: {}", e);
-                                                    break;
-                                                }
-                                                // Flush to ensure data is sent immediately
-                                                if let Err(e) = tcp_stream.flush().await {
-                                                    warn!("TCP flush error: {}", e);
-                                                    break;
-                                                }
-                                            }
-                                            Some(russh::ChannelMsg::Eof) | None => break,
-                                            _ => {}
-                                        }
-                                    }
-                                }
+        // Not `Channel::into_stream`: its writer spins while the window is
+        // exhausted and cannot be stopped from outside, a task can.
+        let (near, mut far) = tokio::io::duplex(64 * 1024);
+        self.forwarder = Some(tokio::spawn(async move {
+            let mut buf = vec![0u8; 8192];
+            loop {
+                tokio::select! {
+                    read = far.read(&mut buf) => match read {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let what = format!("SSH write to {}", via);
+                            if let Err(e) = crate::ssh::bounded(IO_TIMEOUT, &what, channel.data(&buf[..n])).await {
+                                warn!("{:#}", e);
+                                break;
                             }
-
-                            debug!("Port forward connection closed");
                         }
                         Err(e) => {
-                            warn!("{:#}", e);
+                            warn!("Forward to {} failed: {}", via, e);
+                            break;
                         }
-                    }
-                }
-                Err(e) => {
-                    warn!("Failed to accept connection: {}", e);
+                    },
+                    msg = channel.wait() => match msg {
+                        Some(russh::ChannelMsg::Data { data }) => {
+                            if let Err(e) = far.write_all(&data).await {
+                                debug!("Forward to {} closed: {}", via, e);
+                                break;
+                            }
+                        }
+                        Some(russh::ChannelMsg::Eof | russh::ChannelMsg::Close) | None => break,
+                        _ => {}
+                    },
                 }
             }
-        });
+            if let Err(e) = channel.close().await {
+                debug!("Forward to {} was already gone: {}", via, e);
+            }
+        }));
 
-        self.forwarder = Some(forwarder);
+        Ok(near)
+    }
 
-        info!(
-            "Port forward established: localhost:{} -> {}:{} (via {})",
-            local_port, target_host_str, target_port, jump_host
-        );
-
-        Ok(local_port)
+    /// Say goodbye, after giving the forward time to carry the next hop's own.
+    pub async fn disconnect(mut self) {
+        let name = format!("{}:{}", self.info.hostname, self.info.port);
+        if let Some(mut task) = self.forwarder.take() {
+            if tokio::time::timeout(FORWARD_DRAIN, &mut task).await.is_err() {
+                task.abort();
+            }
+        }
+        let session = self.session.lock().await;
+        let goodbye = session.disconnect(russh::Disconnect::ByApplication, "", "");
+        if let Err(e) = crate::ssh::bounded(IO_TIMEOUT, &format!("SSH disconnect from jump host {}", name), goodbye).await {
+            warn!("{:#}", e);
+        }
     }
 
     /// Get jump host info for logging

@@ -1,5 +1,12 @@
 # SSH Jump Host (Bastion) Configuration Examples
 # This file demonstrates how to configure switches behind jump hosts/bastion servers
+#
+# Each jump host is reached through the one before it, and the switch through the
+# last one. So every `host` and the switch's `management_ip` only has to resolve
+# and be reachable from the hop before it (only the first from this machine).
+# Jump hosts must allow TCP forwarding (OpenSSH: AllowTcpForwarding).
+# Jump host username: `username` field, else user@host, else the local $USER,
+# else the switch username. `ssh_timeout_secs` applies to each hop separately.
 
 switches:
   # Example 1: Single jump host with embedded username
@@ -67,7 +74,7 @@ switches:
           password: "jump2-password"
 
         # Third hop: Through jump2
-        - host: "jump3.internal"  # Uses target username "admin" by default
+        - host: "jump3.internal"  # No username given: the local $USER
           ssh_key_path: "/path/to/jump3_key"
           port: 22
 
@@ -97,7 +104,7 @@ switches:
       username: admin
       password: switch-password
 
-      # Simplest form - uses target username, default port 22
+      # Simplest form - local $USER as username, default port 22
       jump_hosts:
         - host: "bastion.example.com"
           ssh_key_path: "/home/user/.ssh/id_rsa"

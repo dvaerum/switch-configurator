@@ -19,7 +19,10 @@ pub struct SshClient {
     debug_mode: bool,
     dry_run: bool,
     jump_chain: Option<JumpHostChain>,
-    /// Upper bound for connect + authenticate; russh has no timeout of its
+    /// The jump chain's forward to the switch, waiting to be logged in over.
+    tunnel: Option<tokio::io::DuplexStream>,
+    /// Upper bound for connect + authenticate, for each hop of a jump chain on
+    /// its own; russh has no timeout of its
     /// own, so an unreachable or silent host would otherwise wait for the OS
     /// TCP timeout (minutes) per attempt.
     connect_timeout: Duration,
@@ -70,6 +73,7 @@ impl SshClient {
             debug_mode: false,
             dry_run: false,
             jump_chain: None,
+            tunnel: None,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             redactor: crate::redact::CommandRedactor::new(),
             write_timeout: super::IO_TIMEOUT,
@@ -78,7 +82,7 @@ impl SshClient {
         }
     }
 
-    /// Bound how long `connect_with_credentials` may take (connect + auth).
+    /// Bound how long connect + auth may take, per hop.
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self
@@ -193,13 +197,19 @@ impl SshClient {
         Ok(())
     }
 
-    /// `russh::client::connect`, keeping a second handle on the socket.
+    /// `russh::client::connect`, keeping a second handle on the socket. Behind
+    /// jump hosts it runs over the chain's forward instead.
     async fn open_transport(
         &mut self,
         config: russh::client::Config,
         handler: Handler,
     ) -> Result<russh::client::Handle<Handler>> {
         let failed = format!("Failed to establish SSH connection to {}:{}", self.host, self.port);
+        if let Some(tunnel) = self.tunnel.take() {
+            return russh::client::connect_stream(Arc::new(config), tunnel, handler)
+                .await
+                .map_err(|e| anyhow::anyhow!("{}: {}", failed, e));
+        }
         let stream = tokio::net::TcpStream::connect((&self.host[..], self.port))
             .await
             .context(failed.clone())?
@@ -584,38 +594,35 @@ impl SshClient {
 
     /// Connect with credentials (auto-detects jump host usage)
     pub async fn connect_with_credentials(&mut self, creds: &Credentials) -> Result<()> {
-        let limit = self.connect_timeout;
-        let (host, port) = (self.host.clone(), self.port);
-        let result = tokio::time::timeout(limit, self.connect_with_credentials_unbounded(creds))
-            .await
-            .map_err(|_| anyhow::anyhow!("SSH connection to {}:{} timed out after {}s", host, port, limit.as_secs()))
-            .and_then(|connected| connected);
+        let result = match creds.jump_hosts.as_deref() {
+            Some(jump_hosts) if !jump_hosts.is_empty() => {
+                self.connect_via_jump_chain(creds, jump_hosts).await
+            }
+            _ => self.connect_target_bounded(creds).await,
+        };
         match &result {
             Ok(()) => self.timed_out = false,
             Err(_) => {
-                // A timeout cancels midway: drop the half-open session, and
-                // undo the jump chain's rewrite of the address so that a retry
-                // dials the switch again.
+                // A timeout cancels midway: drop the half-open session.
                 self.session = None;
                 self.shell_channel = None;
                 self.socket = None;
-                self.host = host;
-                self.port = port;
+                self.tunnel = None;
             }
         }
         result
     }
 
-    async fn connect_with_credentials_unbounded(&mut self, creds: &Credentials) -> Result<()> {
-        // Check if jump hosts are configured
-        if let Some(jump_hosts) = &creds.jump_hosts {
-            if !jump_hosts.is_empty() {
-                self.validate_jump_hosts(jump_hosts)?;
-                return self.connect_via_jump_chain(creds, jump_hosts).await;
-            }
-        }
+    /// Log in to the switch itself, within the connect timeout.
+    async fn connect_target_bounded(&mut self, creds: &Credentials) -> Result<()> {
+        let limit = self.connect_timeout;
+        let (host, port) = (self.host.clone(), self.port);
+        tokio::time::timeout(limit, self.connect_target(creds))
+            .await
+            .map_err(|_| anyhow::anyhow!("SSH connection to {}:{} timed out after {}s", host, port, limit.as_secs()))?
+    }
 
-        // No jump hosts - direct connection
+    async fn connect_target(&mut self, creds: &Credentials) -> Result<()> {
         if let Some(password) = &creds.password {
             self.connect_with_password(&creds.username, password).await
         } else if let Some(key_path) = &creds.ssh_key_path {
@@ -701,8 +708,7 @@ impl SshClient {
 
             if !has_auth {
                 warn!(
-                    "Jump host #{} ({}) has no authentication credentials. \
-                    Will attempt to use target switch credentials if available.",
+                    "Jump host #{} ({}) has no ssh_key_path or password; logging in to it will fail",
                     hop_num, jump_host.host
                 );
             }
@@ -722,6 +728,8 @@ impl SshClient {
         creds: &Credentials,
         jump_hosts: &[JumpHost],
     ) -> Result<()> {
+        self.validate_jump_hosts(jump_hosts)?;
+
         info!(
             "Connecting to {}:{} via {}-hop jump chain",
             self.host,
@@ -729,54 +737,38 @@ impl SshClient {
             jump_hosts.len()
         );
 
-        // Establish jump host chain
-        let chain = JumpHostChain::establish(
+        let (chain, tunnel) = JumpHostChain::establish(
             jump_hosts,
             &self.host,
             self.port,
             &creds.username,
+            self.connect_timeout,
         )
-        .await
-        .context("Failed to establish jump host chain")?;
+        .await?;
+        self.socket = Some(chain.socket()?);
+        self.tunnel = Some(tunnel);
 
-        let local_port = chain.local_port();
+        self.connect_target_bounded(creds).await.map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to connect to {}:{} through {} jump host(s): {:#}",
+                self.host,
+                self.port,
+                chain.hop_count(),
+                e
+            )
+        })?;
 
-        // Connect to target through the chain (via localhost)
-        let original_host = self.host.clone();
-        let original_port = self.port;
-
-        self.host = "127.0.0.1".to_string();
-        self.port = local_port;
-
-        let result = if let Some(password) = &creds.password {
-            self.connect_with_password(&creds.username, password).await
-        } else if let Some(key_path) = &creds.ssh_key_path {
-            self.connect_with_key(&creds.username, key_path).await
-        } else {
-            anyhow::bail!("No authentication method for target switch")
-        };
-
-        // Restore original host/port for logging
-        self.host = original_host;
-        self.port = original_port;
-
-        if result.is_ok() {
-            info!(
-                "Successfully connected to {} via jump host chain",
-                self.host
-            );
-            // Keep jump chain alive
-            self.jump_chain = Some(chain);
-        }
-
-        result
+        info!("Successfully connected to {} via jump host chain", self.host);
+        // Keep jump chain alive
+        self.jump_chain = Some(chain);
+        Ok(())
     }
 
     /// Disconnect from the switch (including jump host chain)
     pub async fn disconnect(&mut self) -> Result<()> {
         let mut target = Ok(());
         // Disconnect target
-        if let Some(session) = self.session.take() {
+        if let Some(mut session) = self.session.take() {
             self.shell_channel = None;
             target = super::bounded(
                 self.write_timeout,
@@ -785,7 +777,16 @@ impl SshClient {
             )
             .await;
             match &target {
-                Ok(()) => debug!("Target SSH connection closed"),
+                Ok(()) => {
+                    debug!("Target SSH connection closed");
+                    // Behind a jump host the goodbye has to be on its way
+                    // before the chain is taken down.
+                    if self.jump_chain.is_some()
+                        && tokio::time::timeout(Duration::from_secs(1), &mut session).await.is_err()
+                    {
+                        debug!("Target SSH session did not end in time");
+                    }
+                }
                 Err(e) => warn!("{:#}", e),
             }
         }
@@ -801,8 +802,7 @@ impl SshClient {
 
         // Disconnect jump chain
         if let Some(chain) = self.jump_chain.take() {
-            chain.disconnect().await
-                .context("Failed to disconnect jump host chain")?;
+            chain.disconnect().await;
         }
 
         target
@@ -1159,7 +1159,7 @@ mod tests {
     async fn pager_reply_the_switch_never_takes_fails_with_a_timeout() {
         for reply in ["port1\r\n-- MORE --", "banner\r\nPress any key to continue"] {
             // The one byte of window is used up by the command itself.
-            let server = FakeServer::spawn(Script { reply, window: 1 }).await;
+            let server = FakeServer::spawn(Script { reply, window: 1, ..Script::default() }).await;
             let mut client = connected(server.port).await;
 
             let err = must_finish(client.execute_command("")).await.unwrap_err().to_string();
@@ -1233,12 +1233,168 @@ mod tests {
     async fn disconnecting_the_chain_closes_a_jump_session_that_never_carried_a_connection() {
         let jump = FakeServer::spawn(Script::default()).await;
         let creds = via_jump(22, jump.port);
-        let chain = JumpHostChain::establish(creds.jump_hosts.as_ref().unwrap(), "192.0.2.7", 22, "admin")
+        let (chain, _tunnel) = JumpHostChain::establish(creds.jump_hosts.as_ref().unwrap(), "192.0.2.7", 22, "admin", Duration::from_secs(5))
             .await
             .unwrap();
 
-        must_finish(chain.disconnect()).await.unwrap();
+        must_finish(chain.disconnect()).await;
 
         eventually("jump host session closed", || jump.closed.load(Ordering::SeqCst)).await;
     }
+
+    // ---- hop N is reached through hop N-1's forward ----
+
+    use crate::ssh::fake_server::WRONG_PASSWORD;
+
+    fn hop(host: &str, port: u16, password: &str) -> JumpHost {
+        JumpHost {
+            host: host.to_string(),
+            username: Some("jump".to_string()),
+            port: Some(port),
+            ssh_key_path: None,
+            password: Some(password.to_string()),
+        }
+    }
+
+    /// `hop1` on loopback, then `hop2.invalid`, then `switch.invalid`: neither
+    /// of the latter two resolves, so only the forwards reach them.
+    struct Chain {
+        first: FakeServer,
+        second: FakeServer,
+        switch: FakeServer,
+        creds: Credentials,
+    }
+
+    async fn two_hops(script: Script) -> Chain {
+        let switch = FakeServer::spawn(script).await;
+        let second = FakeServer::jump(script, vec![("switch.invalid:22", switch.port)]).await;
+        let first = FakeServer::jump(script, vec![("hop2.invalid:2222", second.port)]).await;
+        let creds = Credentials {
+            jump_hosts: Some(vec![
+                hop("127.0.0.1", first.port, "password"),
+                hop("hop2.invalid", 2222, "password"),
+            ]),
+            ..creds(22)
+        };
+        Chain { first, second, switch, creds }
+    }
+
+    async fn all_closed(servers: &[&FakeServer]) {
+        for (idx, server) in servers.iter().enumerate() {
+            eventually(&format!("session {idx} closed"), || server.closed.load(Ordering::SeqCst)).await;
+        }
+    }
+
+    fn switch_client() -> SshClient {
+        SshClient::new("switch.invalid".to_string(), 22).with_connect_timeout(Duration::from_secs(5))
+    }
+
+    async fn connect_error(client: &mut SshClient, creds: &Credentials) -> String {
+        must_finish(client.connect_with_credentials(creds)).await.unwrap_err().to_string()
+    }
+
+    #[tokio::test]
+    async fn each_hop_is_reached_through_the_one_before_and_all_close_on_disconnect() {
+        let chain = two_hops(Script { reply: "\r\nuptime 5 days\r\nSW1# ", ..Script::default() }).await;
+        let mut client = switch_client();
+
+        must_finish(client.connect_with_credentials(&chain.creds)).await.unwrap();
+        let reply = must_finish(client.execute_command("show version")).await.unwrap();
+
+        assert!(reply.contains("uptime 5 days"), "{reply:?}");
+        assert_eq!(*chain.first.forwards.lock().unwrap(), ["hop2.invalid:2222"]);
+        assert_eq!(*chain.second.forwards.lock().unwrap(), ["switch.invalid:22"]);
+        assert_eq!((client.host.as_str(), client.port), ("switch.invalid", 22));
+        assert!(!chain.first.closed.load(Ordering::SeqCst));
+
+        must_finish(client.disconnect()).await.unwrap();
+
+        all_closed(&[&chain.switch, &chain.second, &chain.first]).await;
+    }
+
+    #[tokio::test]
+    async fn a_rejected_login_on_a_later_hop_names_it_and_closes_the_earlier_ones() {
+        let mut chain = two_hops(Script::default()).await;
+        chain.creds.jump_hosts.as_mut().unwrap()[1].password = Some(WRONG_PASSWORD.to_string());
+
+        let err = connect_error(&mut switch_client(), &chain.creds).await;
+
+        assert!(err.contains("jump host #2") && err.contains("hop2.invalid:2222"), "{err}");
+        all_closed(&[&chain.second, &chain.first]).await;
+    }
+
+    #[tokio::test]
+    async fn a_rejected_login_on_the_switch_names_it_and_closes_every_hop() {
+        let mut chain = two_hops(Script::default()).await;
+        chain.creds.password = Some(WRONG_PASSWORD.to_string());
+
+        let err = connect_error(&mut switch_client(), &chain.creds).await;
+
+        assert!(err.contains("switch.invalid:22") && !err.contains("127.0.0.1:22"), "{err}");
+        all_closed(&[&chain.switch, &chain.second, &chain.first]).await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_forward_names_both_ends() {
+        // A port nothing listens on.
+        let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let first = FakeServer::jump(Script::default(), vec![("hop2.invalid:22", unused)]).await;
+        let creds = Credentials {
+            jump_hosts: Some(vec![hop("127.0.0.1", first.port, "password"), hop("hop2.invalid", 22, "password")]),
+            ..creds(22)
+        };
+
+        let err = connect_error(&mut switch_client(), &creds).await;
+
+        assert!(err.contains("jump host #2 (hop2.invalid:22)"), "{err}");
+        assert!(err.contains(&format!("jump host #1 (127.0.0.1:{})", first.port)), "{err}");
+        all_closed(&[&first]).await;
+    }
+
+    #[tokio::test]
+    async fn a_silent_later_hop_times_out_naming_it_and_closes_the_earlier_one() {
+        let first = FakeServer::spawn(Script::default()).await;
+        let creds = Credentials {
+            jump_hosts: Some(vec![hop("127.0.0.1", first.port, "password"), hop("hop2.invalid", 22, "password")]),
+            ..creds(22)
+        };
+        let mut client = switch_client().with_connect_timeout(Duration::from_secs(1));
+
+        let err = connect_error(&mut client, &creds).await;
+
+        assert!(err.contains("jump host #2 (hop2.invalid:22)") && err.contains("timed out after 1s"), "{err}");
+        all_closed(&[&first]).await;
+    }
+
+    #[tokio::test]
+    async fn the_connect_timeout_applies_to_each_hop_on_its_own() {
+        // Three logins of 900 ms each: more than 2 s together.
+        let chain = two_hops(Script { auth_delay: Duration::from_millis(900), ..Script::default() }).await;
+        let mut client = switch_client().with_connect_timeout(Duration::from_secs(2));
+
+        must_finish(client.connect_with_credentials(&chain.creds)).await.unwrap();
+        must_finish(client.disconnect()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stalled_first_hop_is_cut_on_disconnect() {
+        let switch = FakeServer::spawn(Script::default()).await;
+        let jump = FakeServer::jump(Script { window: u32::MAX, ..Script::default() }, vec![("switch.invalid:22", switch.port)]).await;
+        let (port, stalled) = relay(jump.port).await;
+        let creds = Credentials { jump_hosts: Some(vec![hop("127.0.0.1", port, "password")]), ..creds(22) };
+        let mut client = switch_client();
+        must_finish(client.connect_with_credentials(&creds)).await.unwrap();
+        client.set_write_timeout(Duration::from_secs(2));
+        stalled.store(true, Ordering::SeqCst);
+        let huge = "x".repeat(16 * 1024 * 1024);
+        must_finish(client.execute_command(&huge)).await.unwrap_err();
+        let mut socket = client.socket.as_ref().expect("the first hop's socket").try_clone().unwrap();
+
+        // Whether the queued goodbyes fail is beside the point.
+        let _ = must_finish(client.disconnect()).await;
+
+        let write = std::io::Write::write(&mut socket, b"x").map_err(|e| e.kind());
+        assert_eq!(write, Err(std::io::ErrorKind::BrokenPipe), "the socket is cut");
+    }
+
 }
