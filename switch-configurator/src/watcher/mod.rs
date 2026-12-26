@@ -1,6 +1,6 @@
+use crate::api::handlers::apply_config_impl;
 use crate::config::{AppConfig, ConfigStore};
 use crate::status::QueueTicket;
-use crate::vendors;
 use anyhow::{Context, Result};
 use notify::{Event, RecursiveMode, Watcher};
 use std::path::PathBuf;
@@ -147,25 +147,40 @@ fn should_reload_config(event: &Event) -> bool {
 
 /// Queues one apply per switch. Each waits for its switch's turn on its own
 /// task, so a busy switch holds up neither the others nor further file events.
-async fn apply_all_configurations(store: &ConfigStore) -> Vec<JoinHandle<()>> {
+pub(crate) async fn apply_all_configurations(store: &ConfigStore) -> Vec<JoinHandle<()>> {
     let ids: Vec<String> = store.config.read().await.switches.iter().map(|s| s.id.clone()).collect();
     info!("Applying configuration to {} switches", ids.len());
 
     let mut applies = Vec::new();
     for id in ids {
-        let Some((_, ticket)) = store.find_for_queue(&id).await else { continue };
-        // The waiting apply reads the configuration when its turn comes, so it covers this change too.
-        if !store.status.add_waiting_reload(&ticket).await {
-            info!("Switch '{}' already has a config reload waiting for its turn", id);
-            continue;
+        if let QueuedApply::Started(apply) = queue_apply(store, &id).await {
+            applies.push(apply);
         }
-        applies.push(tokio::spawn(apply_when_free(store.clone(), ticket)));
     }
     applies
 }
 
+pub(crate) enum QueuedApply {
+    Started(JoinHandle<()>),
+    /// The one already waiting reads the configuration when its turn comes, so it covers this change too.
+    AlreadyWaiting,
+    /// The switch is not in the configuration.
+    Removed,
+}
+
+/// Has the switch's configuration applied when its turn comes. Shared by the
+/// file watcher and `POST /config/reload`: at most one such apply waits per switch.
+pub(crate) async fn queue_apply(store: &ConfigStore, id: &str) -> QueuedApply {
+    let Some((_, ticket)) = store.find_for_queue(id).await else { return QueuedApply::Removed };
+    if !store.status.add_waiting_reload(&ticket).await {
+        info!("Switch '{}' already has a config reload waiting for its turn", id);
+        return QueuedApply::AlreadyWaiting;
+    }
+    QueuedApply::Started(tokio::spawn(apply_when_free(store.clone(), ticket)))
+}
+
 async fn apply_when_free(store: ConfigStore, ticket: QueueTicket) {
-    let id = ticket.switch_id();
+    let id = ticket.switch_id().to_string();
     // No time limit: giving up would lose the change.
     let guard = match store.status.acquire_with_ticket(&ticket, Duration::MAX).await {
         Ok(guard) => guard,
@@ -175,7 +190,7 @@ async fn apply_when_free(store: ConfigStore, ticket: QueueTicket) {
         }
     };
     // Before the configuration is read: a change after this needs an apply of its own.
-    store.status.remove_waiting_reload(id).await;
+    store.status.remove_waiting_reload(&id).await;
 
     let switch = store.config.read().await.switches.iter().find(|s| s.id == id).cloned();
     let Some(switch) = switch else {
@@ -183,81 +198,10 @@ async fn apply_when_free(store: ConfigStore, ticket: QueueTicket) {
         return;
     };
 
-    // Apply opens its own connection and the console is exclusive: free a
-    // session kept open by an earlier lookup (we hold the switch's turn, so
-    // nothing else can be using it).
-    store.session_pool.close_idle(id).await;
-
-    info!("Configuring switch: {} ({})", id, switch.hostname());
-
-    match apply_single_switch(&switch).await {
-        Ok(warnings) => {
-            for w in &warnings {
-                warn!("Switch {}: {}", id, w);
-            }
-            // Recorded even when empty: that clears stale warnings.
-            store.status.record_warnings(id, warnings).await;
-            store.status.record_apply_success(id).await;
-            info!("Configuration reload completed for switch '{}'", id);
-        }
-        Err(e) => {
-            error!("Failed to configure switch '{}' ({}): {}", id, switch.hostname(), e);
-            store.status.record_apply_failure(id, &e.to_string()).await;
-        }
+    match apply_config_impl(store, id.clone(), switch, guard).await {
+        Ok(results) => info!("Configuration reload completed for switch '{}': {} results", id, results.len()),
+        Err(e) => error!("Configuration reload failed for switch '{}': {}", id, e),
     }
-
-    guard.release().await;
-}
-
-/// Apply configuration to a single switch. Returns warnings on success.
-async fn apply_single_switch(switch_config: &crate::models::SwitchConfig) -> Result<Vec<String>> {
-    let mut vendor = vendors::create_vendor_with_runtime(
-        switch_config,
-        &crate::config::RuntimeConfig::default(),
-        switch_config.settings.enforce_port_config
-    )
-        .with_context(|| format!("Failed to create vendor for {}", switch_config.hostname()))?;
-
-    // Connect
-    if let Err(e) = vendor.connect().await {
-        anyhow::bail!("Failed to connect: {}", e);
-    }
-
-    // Apply configuration
-    match vendor.apply_configuration().await {
-        Ok(results) => {
-            info!(
-                "Successfully applied configuration to {}: {:?}",
-                switch_config.hostname(), results
-            );
-
-            // Save configuration
-            if let Err(e) = vendor.save_configuration().await {
-                warn!(
-                    "Failed to save configuration on {}: {}",
-                    switch_config.hostname(), e
-                );
-            }
-        }
-        Err(e) => {
-            // Disconnect before returning error
-            let _ = vendor.disconnect().await;
-            anyhow::bail!("Failed to apply configuration: {}", e);
-        }
-    }
-
-    // Collect warnings before disconnecting
-    let warnings = vendor.get_warnings();
-
-    // Disconnect
-    if let Err(e) = vendor.disconnect().await {
-        warn!(
-            "Failed to disconnect from {}: {}",
-            switch_config.hostname(), e
-        );
-    }
-
-    Ok(warnings)
 }
 
 /// Extract affected switch ID from an error message

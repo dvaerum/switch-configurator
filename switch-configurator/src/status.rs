@@ -97,7 +97,7 @@ struct StatusTrackerInner {
     last_config_error: Option<ConfigLoadError>,
     /// Set of switch IDs currently being configured (allows parallel applies to different switches)
     currently_configuring: HashMap<String, HeldTurn>,
-    /// The file watcher's applies still waiting for their turn, at most one per switch.
+    /// File-watcher and `POST /config/reload` applies still waiting for their turn, at most one per switch.
     waiting_reloads: HashMap<String, QueueTicket>,
     /// Per-switch FIFO turnstile: the switch's serial line / session can
     /// serve exactly one operation at a time, and tokio's semaphore hands
@@ -214,7 +214,7 @@ pub struct ServiceStatus {
     pub uptime_seconds: u64,
     /// List of switch IDs currently being configured (empty when idle)
     pub currently_configuring: Vec<String>,
-    /// Switches whose file-watcher reload is waiting for its turn
+    /// Switches whose file-watcher or reload apply is waiting for its turn
     pub pending_config_reload: Vec<String>,
     /// Operations waiting their turn per switch (only switches with a queue)
     pub queued_operations: HashMap<String, usize>,
@@ -445,7 +445,7 @@ impl StatusTracker {
         inner.currently_configuring.contains_key(switch_id)
     }
 
-    /// Notes that a file-watcher apply waits for this switch. `false` if one
+    /// Notes that a reload apply waits for this switch. `false` if one
     /// already does.
     pub async fn add_waiting_reload(&self, ticket: &QueueTicket) -> bool {
         let mut inner = self.inner.write().await;

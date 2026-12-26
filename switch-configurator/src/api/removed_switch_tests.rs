@@ -18,8 +18,8 @@ use crate::config::{AppConfig, ConfigStore, SseEvent};
 use crate::models::SwitchConfig;
 
 /// Opens mock sessions that count their disconnects.
-struct Opener {
-    disconnects: Arc<AtomicUsize>,
+pub(super) struct Opener {
+    pub(super) disconnects: Arc<AtomicUsize>,
 }
 
 #[async_trait::async_trait]
@@ -182,7 +182,7 @@ async fn a_removed_switch_loses_its_live_state_but_keeps_its_link_trap_counts() 
     assert!(!f.has_operation("gone-sw") && f.has_operation("kept-sw"));
     assert!(!f.store.poe_unit_cache.read().await.contains_key("gone-sw"));
     assert!(f.store.poe_unit_cache.read().await.contains_key("kept-sw"));
-    assert!(f.store.status.get_status(0).await.pending_config_reload.is_empty());
+    assert!(!f.store.status.get_status(0).await.pending_config_reload.contains(&"gone-sw".to_string()));
     assert!(f.disconnects.load(Ordering::SeqCst) >= 1, "the kept console session must be closed");
     let metrics = f.metrics().await;
     assert!(!metrics.contains("gone-sw"), "{metrics}");
@@ -426,11 +426,14 @@ async fn re_adding_a_switch_does_not_revive_old_waiters_and_new_requests_work() 
     f.reload(&both()).await;
 
     assert_removed(finished(old).await);
-    let new = f.lookup();
+    // The second reload's apply is in line first; its serial retries take a while.
     f.wait_until_queued(1).await;
+    let new = f.lookup();
+    f.wait_until_queued(2).await;
     assert!(!new.is_finished(), "the running operation still has the turn");
     turn.release().await;
-    assert_eq!(finished(new).await.0, 200);
+    let new = tokio::time::timeout(Duration::from_secs(60), new).await.expect("still waiting for the switch");
+    assert_eq!(new.unwrap().0, 200);
 }
 
 #[tokio::test]

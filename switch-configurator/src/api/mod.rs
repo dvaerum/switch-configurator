@@ -12,3 +12,6 @@ pub use server::{create_router, API_ENDPOINTS};
 
 #[cfg(test)]
 mod removed_switch_tests;
+
+#[cfg(test)]
+mod turn_tests;
