@@ -873,16 +873,11 @@ pub async fn get_config(
     drop(config);
 
     // Check if this switch is busy (would conflict, especially for serial)
-    if store.status.is_switch_busy(&id).await {
-        let reason = if store.status.is_currently_configuring(&id).await {
-            "is currently being configured"
-        } else {
-            "has a pending config reload queued"
-        };
+    if store.status.is_currently_configuring(&id).await {
         return (
             StatusCode::CONFLICT,
             Json(json!({
-                "error": format!("Switch '{}' {}", id, reason),
+                "error": format!("Switch '{}' is currently being configured", id),
                 "switch_id": id
             })),
         )
@@ -1115,15 +1110,10 @@ pub async fn reload_switch_config(
     let guard = match store.status.try_acquire_configuring(id.clone()).await {
         Some(guard) => guard,
         None => {
-            let reason = if store.status.is_currently_configuring(&id).await {
-                "is already being configured"
-            } else {
-                "has a pending config reload queued"
-            };
             return (
                 StatusCode::CONFLICT,
                 Json(json!({
-                    "error": format!("Switch '{}' {}", id, reason),
+                    "error": format!("Switch '{}' is already being configured", id),
                     "switch_id": id
                 })),
             )

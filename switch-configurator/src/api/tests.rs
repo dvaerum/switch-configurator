@@ -522,47 +522,6 @@ async fn test_get_config_no_conflict_different_switch() {
 }
 
 #[tokio::test]
-async fn test_apply_config_with_pending_reload_is_accepted() {
-    // A pending file-watcher reload no longer blocks an apply: it queues.
-    let store = create_test_config_store();
-    store.status.queue_pending_reload("test-sw-01".to_string()).await;
-
-    let response = apply_config(
-        axum::extract::State(store.clone()),
-        axum::extract::Path("test-sw-01".to_string()),
-    )
-    .await
-    .into_response();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-}
-
-#[tokio::test]
-async fn test_get_config_conflict_pending_reload() {
-    // Test that get_config returns 409 when switch has a pending config reload queued
-    let store = create_test_config_store();
-
-    // Queue a pending reload for this switch
-    store.status.queue_pending_reload("test-sw-01".to_string()).await;
-
-    let response = get_config(
-        axum::extract::State(store.clone()),
-        axum::extract::Path("test-sw-01".to_string()),
-    )
-    .await
-    .into_response();
-
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let json: Value = serde_json::from_slice(&body).unwrap();
-
-    assert!(json["error"].as_str().unwrap().contains("pending config reload"));
-    assert_eq!(json["switch_id"], "test-sw-01");
-}
-
-#[tokio::test]
 async fn test_reload_config_no_config_paths() {
     // Test that reload_config returns 500 when config paths are not set
     let store = create_test_config_store();
@@ -652,48 +611,6 @@ async fn test_reload_switch_config_conflict_when_busy() {
 
     // Clean up
     store.status.clear_currently_configuring("test-sw-01").await;
-}
-
-#[tokio::test]
-async fn test_reload_switch_config_conflict_pending_reload() {
-    // Test that reload_switch_config returns 409 when switch has pending reload
-    use std::path::PathBuf;
-    use crate::status::ConfigMetadata;
-    use chrono::Utc;
-
-    let store = create_test_config_store();
-
-    // Set config metadata
-    store.status.set_config_metadata(ConfigMetadata {
-        config_file: PathBuf::from("/nonexistent/config.yaml"),
-        config_folders: vec![],
-        last_loaded: Utc::now(),
-        switches_count: 2,
-    }).await;
-
-    // Queue pending reload for the switch
-    store.status.queue_pending_reload("test-sw-01".to_string()).await;
-
-    let response = reload_switch_config(
-        axum::extract::State(store.clone()),
-        axum::extract::Path("test-sw-01".to_string()),
-    )
-    .await
-    .into_response();
-
-    // Should return 409 CONFLICT before trying to reload YAML
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let json: Value = serde_json::from_slice(&body).unwrap();
-
-    assert!(json["error"]
-        .as_str()
-        .unwrap()
-        .contains("has a pending config reload queued"));
-    assert_eq!(json["switch_id"], "test-sw-01");
 }
 
 #[tokio::test]

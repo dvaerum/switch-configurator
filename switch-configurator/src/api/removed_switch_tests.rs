@@ -173,7 +173,8 @@ async fn a_removed_switch_loses_its_live_state_but_keeps_its_link_trap_counts() 
     let f = fixture().await;
     f.populate("gone-sw").await;
     f.populate("kept-sw").await;
-    f.store.status.queue_pending_reload("gone-sw".to_string()).await;
+    let ticket = f.store.status.queue_ticket("gone-sw").await;
+    f.store.status.add_waiting_reload(&ticket).await;
 
     f.reload(&kept_only()).await;
 
@@ -181,7 +182,7 @@ async fn a_removed_switch_loses_its_live_state_but_keeps_its_link_trap_counts() 
     assert!(!f.has_operation("gone-sw") && f.has_operation("kept-sw"));
     assert!(!f.store.poe_unit_cache.read().await.contains_key("gone-sw"));
     assert!(f.store.poe_unit_cache.read().await.contains_key("kept-sw"));
-    assert!(!f.store.status.has_pending_reload("gone-sw").await);
+    assert!(f.store.status.get_status(0).await.pending_config_reload.is_empty());
     assert!(f.disconnects.load(Ordering::SeqCst) >= 1, "the kept console session must be closed");
     let metrics = f.metrics().await;
     assert!(!metrics.contains("gone-sw"), "{metrics}");

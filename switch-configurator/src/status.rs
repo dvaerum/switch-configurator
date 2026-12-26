@@ -97,8 +97,8 @@ struct StatusTrackerInner {
     last_config_error: Option<ConfigLoadError>,
     /// Set of switch IDs currently being configured (allows parallel applies to different switches)
     currently_configuring: HashMap<String, HeldTurn>,
-    /// Set of switch IDs with pending config reload (file watcher queue, max 1 per switch)
-    pending_config_reload: HashSet<String>,
+    /// The file watcher's applies still waiting for their turn, at most one per switch.
+    waiting_reloads: HashMap<String, QueueTicket>,
     /// Per-switch FIFO turnstile: the switch's serial line / session can
     /// serve exactly one operation at a time, and tokio's semaphore hands
     /// out permits to waiters in arrival order.
@@ -143,12 +143,17 @@ impl Drop for WaitingToken {
 
 /// A request's place in line, taken when the request is accepted: removing the
 /// switch after that cancels it, also if the switch is added again.
+#[derive(Clone)]
 pub struct QueueTicket {
     switch_id: String,
     removed: watch::Receiver<()>,
 }
 
 impl QueueTicket {
+    pub fn switch_id(&self) -> &str {
+        &self.switch_id
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.removed.has_changed().unwrap_or(true)
     }
@@ -209,7 +214,7 @@ pub struct ServiceStatus {
     pub uptime_seconds: u64,
     /// List of switch IDs currently being configured (empty when idle)
     pub currently_configuring: Vec<String>,
-    /// List of switch IDs with pending config reload from file watcher (queued, waiting)
+    /// Switches whose file-watcher reload is waiting for its turn
     pub pending_config_reload: Vec<String>,
     /// Operations waiting their turn per switch (only switches with a queue)
     pub queued_operations: HashMap<String, usize>,
@@ -262,7 +267,7 @@ impl StatusTracker {
                 config_validation_issues: Vec::new(),
                 last_config_error: None,
                 currently_configuring: HashMap::new(),
-                pending_config_reload: HashSet::new(),
+                waiting_reloads: HashMap::new(),
                 gates: HashMap::new(),
             })),
             config: None,
@@ -341,11 +346,10 @@ impl StatusTracker {
     }
 
     /// Atomically check-and-mark a switch as busy, in a single write-lock
-    /// acquisition. Returns `None` if the switch was already busy (matching
-    /// `is_switch_busy`'s definition: currently configuring OR a pending
-    /// reload queued); returns `Some(guard)` if this call marked it busy.
+    /// acquisition. Returns `None` if the switch was already busy or has
+    /// waiters in line; returns `Some(guard)` if this call marked it busy.
     ///
-    /// This exists because the separate `is_switch_busy().await` check
+    /// This exists because the separate busy check
     /// followed by a later `set_currently_configuring().await` call (the
     /// pattern every operational endpoint used before this) is a
     /// check-then-act race: two concurrent requests can both observe "not
@@ -369,7 +373,7 @@ impl StatusTracker {
     /// hand (nothing in Rust does that automatically without an RAII type).
     pub async fn try_acquire_configuring(&self, switch_id: String) -> Option<ConfiguringGuard> {
         let mut inner = self.inner.write().await;
-        if inner.currently_configuring.contains_key(&switch_id) || inner.pending_config_reload.contains(&switch_id) {
+        if inner.currently_configuring.contains_key(&switch_id) {
             return None;
         }
         let gate = inner.gates.entry(switch_id.clone()).or_insert_with(SwitchGate::new);
@@ -388,8 +392,6 @@ impl StatusTracker {
     /// to retry on their own timers — with no ordering, an unlucky caller
     /// could lose every race indefinitely. Callers that must not wait
     /// (e.g. the background refresher) keep using `try_acquire_configuring`.
-    /// A pending config reload is deliberately not a reason to refuse here:
-    /// the waiter just takes its turn.
     pub async fn acquire_configuring_queued(&self, switch_id: String, max_wait: Duration) -> Option<ConfiguringGuard> {
         let gate = {
             let mut inner = self.inner.write().await;
@@ -443,28 +445,19 @@ impl StatusTracker {
         inner.currently_configuring.contains_key(switch_id)
     }
 
-    /// Queue a pending config reload for a switch (replaces any existing pending reload)
-    pub async fn queue_pending_reload(&self, switch_id: String) {
+    /// Notes that a file-watcher apply waits for this switch. `false` if one
+    /// already does.
+    pub async fn add_waiting_reload(&self, ticket: &QueueTicket) -> bool {
         let mut inner = self.inner.write().await;
-        inner.pending_config_reload.insert(switch_id);
+        if inner.waiting_reloads.get(&ticket.switch_id).is_some_and(|t| !t.is_cancelled()) {
+            return false;
+        }
+        inner.waiting_reloads.insert(ticket.switch_id.clone(), ticket.clone());
+        true
     }
 
-    /// Take (remove and return true) a pending reload for a switch if one exists
-    pub async fn take_pending_reload(&self, switch_id: &str) -> bool {
-        let mut inner = self.inner.write().await;
-        inner.pending_config_reload.remove(switch_id)
-    }
-
-    /// Check if a switch has a pending config reload queued
-    pub async fn has_pending_reload(&self, switch_id: &str) -> bool {
-        let inner = self.inner.read().await;
-        inner.pending_config_reload.contains(switch_id)
-    }
-
-    /// Check if a switch is busy (either being configured or has pending reload)
-    pub async fn is_switch_busy(&self, switch_id: &str) -> bool {
-        let inner = self.inner.read().await;
-        inner.currently_configuring.contains_key(switch_id) || inner.pending_config_reload.contains(switch_id)
+    pub async fn remove_waiting_reload(&self, switch_id: &str) {
+        self.inner.write().await.waiting_reloads.remove(switch_id);
     }
 
     /// Update configuration metadata
@@ -517,13 +510,7 @@ impl StatusTracker {
         for (_, gate) in inner.gates.iter().filter(|(id, _)| !listed.contains(*id)) {
             gate.removed.send_replace(());
         }
-        inner.pending_config_reload.retain(|id| {
-            let keep = listed.contains(id);
-            if !keep {
-                tracing::warn!("Switch '{}': queued config reload cancelled: {}", id, QueueError::Removed);
-            }
-            keep
-        });
+        inner.waiting_reloads.retain(|id, _| listed.contains(id));
     }
 
     /// Record a successful configuration application
@@ -649,7 +636,7 @@ impl StatusTracker {
             status: overall_status.to_string(),
             uptime_seconds: uptime.as_secs(),
             currently_configuring: inner.currently_configuring.keys().cloned().collect(),
-            pending_config_reload: inner.pending_config_reload.iter().cloned().collect(),
+            pending_config_reload: inner.waiting_reloads.keys().cloned().collect(),
             queued_operations: inner
                 .gates
                 .iter()
@@ -694,14 +681,6 @@ mod tests {
         let _guard1 = tracker.try_acquire_configuring("sw1".to_string()).await;
         let guard2 = tracker.try_acquire_configuring("sw1".to_string()).await;
         assert!(guard2.is_none(), "second acquire must fail while the first guard is still held");
-    }
-
-    #[tokio::test]
-    async fn test_try_acquire_configuring_fails_when_pending_reload_queued() {
-        let tracker = StatusTracker::new();
-        tracker.queue_pending_reload("sw1".to_string()).await;
-        let guard = tracker.try_acquire_configuring("sw1".to_string()).await;
-        assert!(guard.is_none(), "must not acquire while a pending reload is queued");
     }
 
     #[tokio::test]
