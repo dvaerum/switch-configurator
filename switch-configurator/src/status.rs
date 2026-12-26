@@ -243,8 +243,8 @@ impl StatusTracker {
     /// busy" before either sets the flag, both proceed to open a second,
     /// concurrent session on the same exclusive serial device, and one of
     /// them can hang indefinitely on an I/O call with no timeout of its own
-    /// (`write_all`/`flush`/`clear_buffer` in `SerialClient` have none —
-    /// only the read side, in `wait_for_prompt`, is bounded). A hung task
+    /// (at the time `SerialClient`'s writes and buffer drain had none; they
+    /// are bounded now, see `ssh/serial.rs`). A hung task
     /// never reaches its own cleanup code, so the busy flag it set stays
     /// stuck until the whole service is restarted — confirmed as the real
     /// cause of a live incident on IT-02876-sw1 (currently_configuring

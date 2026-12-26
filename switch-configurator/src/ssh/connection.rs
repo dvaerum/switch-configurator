@@ -34,6 +34,15 @@ impl ConnectionClient {
         }
     }
 
+    /// A serial write, drain or prompt wait gave up on this session, so it
+    /// must not be kept for reuse.
+    pub fn timed_out(&self) -> bool {
+        match self {
+            Self::Ssh(_) => false,
+            Self::Serial(client) => client.timed_out(),
+        }
+    }
+
     /// Disconnect from the device
     pub async fn disconnect(&mut self) -> Result<()> {
         match self {

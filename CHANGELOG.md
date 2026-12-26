@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **A stalled or endlessly chattering serial console no longer hangs an operation**: every serial write and buffer drain now gives up after 10 s with an error naming the device, so the switch's turn is released instead of being held until a restart. A kept-open session that timed out is closed rather than reused.
 - **No more compiler or clippy warnings** (`switch-configurator` 0.35.2, `switch-configurator-ui` patch bump): the binary no longer compiles every module a second time (it uses the library), which had doubled most warnings. The rest are fixed: dead code removed or marked test-only, regexes compiled once instead of per loop, unused variables and imports dropped, complex types named, and two unreachable `match` arms removed in the Aruba and Cisco trap handling. No behaviour change.
 
 ### Added

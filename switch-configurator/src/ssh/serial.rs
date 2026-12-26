@@ -8,6 +8,31 @@ use tracing::{debug, info, trace, warn};
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 
+/// Bound on one write, and on waiting for the line to go quiet.
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `write_all` with a bound. There is deliberately no `flush`: on a tty it is
+/// `tcdrain`, a blocking syscall that no tokio timeout can interrupt, so a
+/// stalled line would hang the worker thread. `write` already hands the bytes
+/// to the kernel, and the reply we wait for proves they arrived.
+async fn write_bounded(
+    port: &mut tokio_serial::SerialStream,
+    bytes: &[u8],
+    limit: Duration,
+    device: &str,
+) -> Result<()> {
+    tokio::time::timeout(limit, AsyncWriteExt::write_all(port, bytes))
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Serial write to {} timed out after {:?}: the line is stalled (flow control, or a hung adapter)",
+                device,
+                limit
+            )
+        })?
+        .with_context(|| format!("Serial write to {} failed", device))
+}
+
 pub struct SerialClient {
     port: Option<tokio_serial::SerialStream>,
     device: String,
@@ -18,6 +43,10 @@ pub struct SerialClient {
     auth_mode: bool,
     /// Masks SNMP secrets in command/wire logs (see `crate::redact`).
     redactor: crate::redact::CommandRedactor,
+    write_timeout: Duration,
+    /// How long `clear_buffer` waits for the line to go quiet.
+    drain_timeout: Duration,
+    timed_out: bool,
 }
 
 impl SerialClient {
@@ -30,6 +59,9 @@ impl SerialClient {
             dry_run: false,
             auth_mode: false,
             redactor: crate::redact::CommandRedactor::new(),
+            write_timeout: IO_TIMEOUT,
+            drain_timeout: IO_TIMEOUT,
+            timed_out: false,
         }
     }
 
@@ -40,6 +72,19 @@ impl SerialClient {
         let mut client = Self::new(device, 115200);
         client.port = Some(port);
         client
+    }
+
+    /// Stop the line as XOFF flow control would, so writes can't complete.
+    #[cfg(test)]
+    pub(crate) fn stall_output(&mut self) {
+        let fd = self.port.as_ref().expect("connected").as_raw_fd();
+        assert_eq!(unsafe { libc::tcflow(fd, libc::TCOOFF) }, 0, "tcflow");
+        self.write_timeout = Duration::from_millis(200);
+    }
+
+    /// A write, drain or prompt wait gave up: the console's state is unknown.
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
     }
 
     /// Enable debug mode (prompts before each command)
@@ -104,13 +149,18 @@ impl SerialClient {
             })?;
 
         self.port = Some(port);
+        self.timed_out = false;
         debug!("Serial connection established to {}", self.device);
 
         // Give the device a moment to stabilize
         tokio::time::sleep(Duration::from_millis(500)).await;
 
         // Clear any initial data
-        self.clear_buffer().await?;
+        if let Err(e) = self.clear_buffer().await {
+            // Holding the port (exclusive) would make a retry fail as busy.
+            self.port = None;
+            return Err(e);
+        }
 
         Ok(())
     }
@@ -220,7 +270,16 @@ impl SerialClient {
         if let Some(port) = &mut self.port {
             let mut temp_buf = [0u8; 4096];
             let mut total_cleared = 0usize;
+            let start = tokio::time::Instant::now();
             loop {
+                if start.elapsed() > self.drain_timeout {
+                    self.timed_out = true;
+                    anyhow::bail!(
+                        "Serial console {} is still sending after {:?}; gave up waiting for it to go quiet",
+                        self.device,
+                        self.drain_timeout
+                    );
+                }
                 tokio::select! {
                     result = port.read(&mut temp_buf) => {
                         match result {
@@ -776,8 +835,10 @@ impl SerialClient {
             };
 
             trace!("Serial TX (raw): {:?}", self.redactor.peek_sent(&data_with_cr));
-            AsyncWriteExt::write_all(port, data_with_cr.as_bytes()).await?;
-            AsyncWriteExt::flush(port).await?;
+            if let Err(e) = write_bounded(port, data_with_cr.as_bytes(), self.write_timeout, &self.device).await {
+                self.timed_out = true;
+                return Err(e);
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
             Ok(())
         } else {
@@ -840,6 +901,7 @@ impl SerialClient {
                         output.len(),
                         &clean[clean.len().saturating_sub(200)..]
                     );
+                    self.timed_out = true;
                     anyhow::bail!("Timeout waiting for prompt");
                 }
 
@@ -883,8 +945,10 @@ impl SerialClient {
                                 // Handle special prompts that need immediate action
                                 if press_key_regex.is_match(&clean) {
                                     debug!("Detected 'Press any key to continue' prompt, sending ENTER");
-                                    AsyncWriteExt::write_all(port, b"\r").await?;
-                                    AsyncWriteExt::flush(port).await?;
+                                    if let Err(e) = write_bounded(port, b"\r", self.write_timeout, &self.device).await {
+                                        self.timed_out = true;
+                                        return Err(e);
+                                    }
                                     output.clear();
                                     last_data_time = tokio::time::Instant::now();
                                     prompt_detected_at = None;
@@ -893,8 +957,10 @@ impl SerialClient {
 
                                 if more_regex.is_match(&clean) {
                                     debug!("Detected '-- MORE --' paging prompt, sending SPACE to continue");
-                                    AsyncWriteExt::write_all(port, b" ").await?;
-                                    AsyncWriteExt::flush(port).await?;
+                                    if let Err(e) = write_bounded(port, b" ", self.write_timeout, &self.device).await {
+                                        self.timed_out = true;
+                                        return Err(e);
+                                    }
                                     // Remove the answered pager prompt so the stale
                                     // marker can't re-match forever (page content kept).
                                     crate::ssh::strip_pager_prompt(&mut output);
@@ -986,8 +1052,10 @@ impl SerialClient {
                             // Handle special prompts in idle path
                             if press_key_regex.is_match(&clean) {
                                 debug!("Detected 'Press any key to continue' prompt (idle path), sending ENTER");
-                                AsyncWriteExt::write_all(port, b"\r").await?;
-                                AsyncWriteExt::flush(port).await?;
+                                if let Err(e) = write_bounded(port, b"\r", self.write_timeout, &self.device).await {
+                                    self.timed_out = true;
+                                    return Err(e);
+                                }
                                 output.clear();
                                 last_data_time = tokio::time::Instant::now();
                                 continue;
@@ -995,8 +1063,10 @@ impl SerialClient {
 
                             if more_regex.is_match(&clean) {
                                 debug!("Detected '-- MORE --' paging prompt (idle path), sending SPACE");
-                                AsyncWriteExt::write_all(port, b" ").await?;
-                                AsyncWriteExt::flush(port).await?;
+                                if let Err(e) = write_bounded(port, b" ", self.write_timeout, &self.device).await {
+                                    self.timed_out = true;
+                                    return Err(e);
+                                }
                                 // Remove the answered pager prompt so the stale
                                 // marker can't re-match forever (page content kept).
                                 crate::ssh::strip_pager_prompt(&mut output);
@@ -1098,8 +1168,10 @@ impl SerialClient {
             // Send the command with \r (not \r\n)
             let cmd = format!("{}\r", command);
             trace!("Serial TX: {:?}", self.redactor.peek_sent(&cmd));
-            AsyncWriteExt::write_all(port, cmd.as_bytes()).await?;
-            AsyncWriteExt::flush(port).await?;
+            if let Err(e) = write_bounded(port, cmd.as_bytes(), self.write_timeout, &self.device).await {
+                self.timed_out = true;
+                return Err(e);
+            }
 
             // Wait for prompt - use longer timeout for "show" commands that return lots of data.
             // "show running-config" can be very large on serial connections (10KB+ at 9600 baud).
@@ -1201,7 +1273,14 @@ impl SerialClient {
 
     /// Disconnect from the serial device
     pub async fn disconnect(&mut self) -> Result<()> {
-        if let Some(_port) = self.port.take() {
+        if let Some(port) = self.port.take() {
+            // close() on a tty waits for unsent output to drain, so a stalled
+            // line would block here; discard it instead.
+            if self.timed_out {
+                if let Err(e) = tokio_serial::SerialPort::clear(&port, tokio_serial::ClearBuffer::Output) {
+                    debug!("Could not discard unsent output on {}: {}", self.device, e);
+                }
+            }
             debug!("Serial connection closed");
         }
         Ok(())
@@ -2015,4 +2094,107 @@ mod tests {
             "Should NOT contain a command prompt"
         );
     }
+
+    // ---- every serial I/O await is bounded ----
+
+    /// A client on a pty, plus the far end (which the test plays).
+    fn pty_client() -> (SerialClient, tokio_serial::SerialStream) {
+        let (client_end, peer) = tokio_serial::SerialStream::pair().expect("pty pair");
+        (SerialClient::from_stream("fake-console".to_string(), client_end), peer)
+    }
+
+    /// Fails the test instead of hanging it when an await is unbounded.
+    async fn must_finish<T>(op: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), op).await.expect("serial I/O is unbounded")
+    }
+
+    #[tokio::test]
+    async fn command_write_on_a_stalled_line_fails_with_a_timeout() {
+        let (mut client, _peer) = pty_client();
+        client.stall_output();
+
+        let err = must_finish(client.execute_command("show version")).await.unwrap_err().to_string();
+
+        assert!(err.contains("write") && err.contains("timed out") && err.contains("fake-console"), "{err}");
+        assert!(client.timed_out());
+    }
+
+    #[tokio::test]
+    async fn raw_write_on_a_stalled_line_fails_with_a_timeout() {
+        let (mut client, _peer) = pty_client();
+        client.stall_output();
+
+        let err = must_finish(client.probe_session()).await.unwrap_err().to_string();
+
+        assert!(err.contains("timed out"), "{err}");
+        assert!(client.timed_out());
+    }
+
+    #[tokio::test]
+    async fn pager_reply_on_a_stalled_line_fails_with_a_timeout() {
+        let (mut client, mut peer) = pty_client();
+        AsyncWriteExt::write_all(&mut peer, b"port1\r\n-- MORE --").await.unwrap();
+        client.stall_output();
+
+        let err = must_finish(client.wait_for_prompt(30)).await.unwrap_err().to_string();
+
+        assert!(err.contains("write") && err.contains("timed out"), "{err}");
+        assert!(client.timed_out());
+    }
+
+    #[tokio::test]
+    async fn draining_a_console_that_never_goes_quiet_fails_with_a_timeout() {
+        let (mut client, mut peer) = pty_client();
+        client.drain_timeout = Duration::from_millis(400);
+        let chatter = tokio::spawn(async move {
+            while AsyncWriteExt::write_all(&mut peer, b"log line\r\n").await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+
+        let result = must_finish(client.clear_buffer()).await;
+        chatter.abort();
+
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("still sending") && err.contains("fake-console"), "{err}");
+        assert!(client.timed_out());
+    }
+
+    #[tokio::test]
+    async fn a_missing_prompt_marks_the_session_as_timed_out() {
+        let (mut client, _peer) = pty_client();
+        assert!(!client.timed_out());
+
+        let err = must_finish(client.wait_for_prompt(1)).await.unwrap_err().to_string();
+
+        assert!(err.contains("Timeout waiting for prompt"), "{err}");
+        assert!(client.timed_out());
+    }
+
+
+    #[tokio::test]
+    async fn a_failed_connect_releases_the_device_so_a_retry_can_open_it() {
+        let (mut peer, device_end) = tokio_serial::SerialStream::pair().expect("pty pair");
+        let path = tokio_serial::SerialPort::name(&device_end).expect("pty path");
+        drop(device_end);
+        let mut client = SerialClient::new(path, 115200);
+        client.drain_timeout = Duration::from_millis(300);
+        let chatter = tokio::spawn(async move {
+            // Outlasts the first connect's drain, then goes quiet.
+            let until = tokio::time::Instant::now() + Duration::from_millis(1500);
+            while tokio::time::Instant::now() < until {
+                let _ = AsyncWriteExt::write_all(&mut peer, b"boot log\r\n").await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            peer
+        });
+
+        assert!(must_finish(client.connect()).await.is_err());
+        let _peer = chatter.await.unwrap();
+        must_finish(client.connect()).await.expect("the device is free again");
+
+        assert!(!client.timed_out(), "a fresh connection is not tainted");
+        client.disconnect().await.unwrap();
+    }
+
 }
