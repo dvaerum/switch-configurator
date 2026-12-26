@@ -87,7 +87,7 @@ pub async fn start(
 
                     // Re-initialize switch status with new configuration
                     store.status.initialize_switches(&new_config.switches).await;
-                    store.prune_caches(&new_config.switches).await;
+                    store.forget_removed_switches().await;
 
                     // Apply configuration to all switches (with conflict detection)
                     if let Err(e) = apply_all_configurations(&new_config, &store.status, &store.session_pool).await {

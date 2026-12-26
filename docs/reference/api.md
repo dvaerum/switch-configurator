@@ -653,7 +653,7 @@ Query the switch's learned MAC-address table (FDB). Answers "what's physically w
 
 Send `If-None-Match: "<etag>"` to get a `304 Not Modified` (headers only, no body) if the cache hasn't refreshed since that `ETag` — the standard way to poll cheaply without re-transferring `entries`/`raw_output` when nothing changed. `?fresh=true` always does a real fetch and never returns a `304`, even if `If-None-Match` happens to match.
 
-**Background refresher**: a task proactively re-fetches every switch's mac-table once per TTL (60s), independent of any caller's request. It uses the exact same busy-flag guard as every other operational endpoint (`apply`, `poe-reset`, etc.) — if a switch is busy with something else when the refresher's turn comes, it simply skips that switch for the cycle rather than queueing (it never takes a turn from a real request); the next real request just pays the live-fetch cost once, same as if the refresher didn't exist. Deleting a switch (`DELETE /switches/:id/desired-config`) or a full config reload (`POST /config/reload` or the file watcher) removes its cache entry too, so nothing lingers for a switch that no longer exists.
+**Background refresher**: a task proactively re-fetches every switch's mac-table once per TTL (60s), independent of any caller's request. It uses the exact same busy-flag guard as every other operational endpoint (`apply`, `poe-reset`, etc.) — if a switch is busy with something else when the refresher's turn comes, it simply skips that switch for the cycle rather than queueing (it never takes a turn from a real request); the next real request just pays the live-fetch cost once, same as if the refresher didn't exist. A switch that leaves the configuration loses its cache entry too ([Removed switches](#removed-switches)).
 
 **Response:**
 
@@ -1136,6 +1136,14 @@ curl -X DELETE http://localhost:4002/switches/old-switch-01/desired-config
 **Note:** This only removes the switch from in-memory config. It does NOT:
 - Modify the switch hardware
 - Delete any YAML configuration files
+
+#### Removed switches
+
+What the service remembers about a switch that a `DELETE`, `POST /config/reload` or the file watcher takes out of the configuration:
+
+- **Dropped:** cached mac-table, port status and PoE unit totals, the kept console session (one in use is closed when its operation ends), a queued file-watcher reload, the `/api/status` entry and the PoE `last_operation`s. An operation still running writes none of it back. It stays in `currently_configuring` until it ends.
+- **Kept:** the [link-trap counts](#snmp-traps-link-changes), also in the state file. `/metrics` leaves them out until the switch is configured again, then they continue.
+- **Listed but failing validation** (see `validation_failures` in `/api/status`): the status entry and `last_operation`s are kept too; the rest is dropped as above.
 
 ---
 

@@ -46,13 +46,19 @@ pub async fn get_metrics(State(store): State<ConfigStore>) -> Response {
             }
         }
     }
+    let mut configured = std::collections::HashSet::new();
     for switch in store.config.read().await.switches.iter() {
+        configured.insert(switch.id.clone());
         if let Some(target) = crate::snmp::lookup::target_for(switch) {
             rewalks.get_or_create(&labels(&[("switch", &switch.id)])).inc_by(crate::snmp::lookup::rewalks_for(&target));
         }
     }
 
     for ((switch, _), counts) in store.link_traps.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter() {
+        // The counts of a removed switch are kept for its return, not exported.
+        if !configured.contains(switch) {
+            continue;
+        }
         for (state, count) in [("down", counts.down), ("up", counts.up)] {
             link_traps
                 .get_or_create(&labels(&[("switch", switch), ("port", &counts.port_id), ("state", state)]))

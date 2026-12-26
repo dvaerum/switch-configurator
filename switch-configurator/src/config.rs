@@ -493,6 +493,17 @@ pub struct ConfigStore {
     /// The latest PoE operation per (switch id, port number), kept in memory
     /// only: it is what `GET /switches/{id}/poe` reports as `last_operation`.
     pub poe_operations: Arc<std::sync::Mutex<std::collections::HashMap<(String, String), PoeOperation>>>,
+    /// Which switches may still get state written for them; `None` (no reload or delete yet) means all.
+    switch_set: Arc<std::sync::RwLock<Option<SwitchSet>>>,
+    /// Serialises `forget_removed_switches`, so an older config cannot win over a newer one.
+    forget_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+struct SwitchSet {
+    /// In the running config.
+    configured: std::collections::HashSet<String>,
+    /// `configured` plus the switches that are listed but failed validation.
+    listed: std::collections::HashSet<String>,
 }
 
 /// How often a port's link went down and up according to traps, and the latest.
@@ -579,14 +590,66 @@ impl ConfigStore {
             link_traps_file: Arc::new(std::sync::OnceLock::new()),
             session_pool: crate::session_pool::SessionPool::with_vendor_sessions(),
             poe_operations: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            switch_set: Arc::new(std::sync::RwLock::new(None)),
+            forget_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
-    /// Drops the cached lookups of switches a full reload no longer lists.
-    pub async fn prune_caches(&self, switches: &[SwitchConfig]) {
-        let live: std::collections::HashSet<&str> = switches.iter().map(|s| s.id.as_str()).collect();
-        self.mac_table_cache.write().await.retain(|id, _| live.contains(id.as_str()));
-        self.port_status_cache.write().await.retain(|id, _| live.contains(id.as_str()));
+    /// Call after `config` changed. A switch that is not configured loses what
+    /// can be read from it again (caches, kept console session, queued reload);
+    /// one that is not listed at all also loses its status entry and PoE
+    /// operations. A listed switch that only fails validation keeps those two.
+    /// `link_traps` is history and is never dropped (`/metrics` hides it).
+    pub async fn forget_removed_switches(&self) {
+        let _one_at_a_time = self.forget_lock.lock().await;
+        let configured: std::collections::HashSet<String> =
+            self.config.read().await.switches.iter().map(|s| s.id.clone()).collect();
+        let mut listed = configured.clone();
+        listed.extend(self.validation_failures.read().await.iter().map(|f| f.switch_id.clone()));
+        // Set before pruning: a late write-back either sees it or is pruned below.
+        *self.switch_set.write().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(SwitchSet { configured: configured.clone(), listed: listed.clone() });
+
+        self.mac_table_cache.write().await.retain(|id, _| configured.contains(id));
+        self.port_status_cache.write().await.retain(|id, _| configured.contains(id));
+        self.poe_unit_cache.write().await.retain(|id, _| configured.contains(id));
+        self.poe_operations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|(id, _), _| listed.contains(id));
+        self.status.retain_switches(&listed, &configured).await;
+        self.session_pool.retain(configured).await;
+    }
+
+    fn is_configured(&self, switch_id: &str) -> bool {
+        let set = self.switch_set.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        set.as_ref().is_none_or(|set| set.configured.contains(switch_id))
+    }
+
+    fn is_listed(&self, switch_id: &str) -> bool {
+        let set = self.switch_set.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        set.as_ref().is_none_or(|set| set.listed.contains(switch_id))
+    }
+
+    pub async fn cache_mac_table(&self, switch_id: &str, table: CachedMacTable) {
+        let mut cache = self.mac_table_cache.write().await;
+        if self.is_configured(switch_id) {
+            cache.insert(switch_id.to_string(), table);
+        }
+    }
+
+    pub async fn cache_port_status(&self, switch_id: &str, status: CachedPortStatus) {
+        let mut cache = self.port_status_cache.write().await;
+        if self.is_configured(switch_id) {
+            cache.insert(switch_id.to_string(), status);
+        }
+    }
+
+    pub async fn cache_poe_unit(&self, switch_id: &str, unit: CachedPoeUnit) {
+        let mut cache = self.poe_unit_cache.write().await;
+        if self.is_configured(switch_id) {
+            cache.insert(switch_id.to_string(), unit);
+        }
     }
 
     pub fn emit_event(&self, mut event: SseEvent) {
@@ -664,14 +727,10 @@ impl ConfigStore {
             at: chrono::Utc::now(),
         };
         let port = port_id.strip_prefix("port").unwrap_or(port_id).to_string();
-        match self.poe_operations.lock() {
-            Ok(mut operations) => {
-                operations.insert((switch_id.clone(), port), operation);
-            }
-            // A poisoned lock only means another thread panicked mid-update; the map is still usable.
-            Err(poisoned) => {
-                poisoned.into_inner().insert((switch_id.clone(), port), operation);
-            }
+        // A poisoned lock only means another thread panicked mid-update; the map is still usable.
+        let mut operations = self.poe_operations.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.is_listed(switch_id) {
+            operations.insert((switch_id.clone(), port), operation);
         }
     }
 }

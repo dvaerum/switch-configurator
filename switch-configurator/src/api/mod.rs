@@ -9,3 +9,6 @@ pub mod prefix;
 mod tests;
 
 pub use server::{create_router, API_ENDPOINTS};
+
+#[cfg(test)]
+mod removed_switch_tests;

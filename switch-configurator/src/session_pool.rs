@@ -12,7 +12,7 @@
 //! that open their own session (apply, get_config) free it first.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,6 +64,8 @@ struct Slot {
 struct PoolState {
     slots: HashMap<String, Slot>,
     next_token: u64,
+    /// The configured switches, once `retain` was called; sessions of others are not kept.
+    keep: Option<HashSet<String>>,
 }
 
 #[derive(Clone)]
@@ -157,6 +159,20 @@ impl SessionPool {
         }
     }
 
+    /// Close the kept sessions of switches not in `switch_ids`, and keep none
+    /// for them from now on. A checked-out session is closed when released.
+    pub async fn retain(&self, switch_ids: HashSet<String>) {
+        let removed: Vec<(String, Slot)> = {
+            let mut state = self.state.lock().await;
+            let gone: Vec<String> = state.slots.keys().filter(|id| !switch_ids.contains(*id)).cloned().collect();
+            state.keep = Some(switch_ids);
+            gone.into_iter().filter_map(|id| state.slots.remove_entry(&id)).collect()
+        };
+        for (switch_id, slot) in removed {
+            close(slot.vendor, &switch_id).await;
+        }
+    }
+
     fn session(&self, config: &SwitchConfig, vendor: Box<dyn SwitchVendor>, fingerprint: u64) -> Session {
         Session {
             vendor: Some(vendor),
@@ -198,6 +214,11 @@ impl Session {
 
         let (token, replaced) = {
             let mut state = self.pool.state.lock().await;
+            if state.keep.as_ref().is_some_and(|keep| !keep.contains(&self.switch_id)) {
+                drop(state);
+                close(vendor, &self.switch_id).await;
+                return;
+            }
             let token = state.next_token;
             state.next_token += 1;
             let replaced = state.slots.insert(

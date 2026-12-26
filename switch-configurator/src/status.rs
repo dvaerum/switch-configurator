@@ -384,6 +384,15 @@ impl StatusTracker {
         }
     }
 
+    /// Drops the status entry of switches not in `listed`, and the queued
+    /// reload of switches not in `configured`. Turns and busy flags stay: they
+    /// belong to operations still running.
+    pub async fn retain_switches(&self, listed: &HashSet<String>, configured: &HashSet<String>) {
+        let mut inner = self.inner.write().await;
+        inner.switch_status.retain(|id, _| listed.contains(id));
+        inner.pending_config_reload.retain(|id| configured.contains(id));
+    }
+
     /// Record a successful configuration application
     pub async fn record_apply_success(&self, switch_id: &str) {
         let mut inner = self.inner.write().await;

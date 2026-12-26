@@ -1037,7 +1037,7 @@ pub async fn reload_config(State(store): State<ConfigStore>) -> impl IntoRespons
     // Re-initialize switch statuses with updated configuration
     store.status.initialize_switches(&new_config.switches).await;
 
-    store.prune_caches(&new_config.switches).await;
+    store.forget_removed_switches().await;
 
     // Track which switches we'll configure and which are busy
     let mut switches_to_configure = Vec::new();
@@ -1200,6 +1200,7 @@ pub async fn reload_switch_config(
 
     // Re-initialize switch status with updated configuration
     store.status.initialize_switches(std::slice::from_ref(&switch_config)).await;
+    store.forget_removed_switches().await;
 
     // Spawn background task to apply configuration
     let store_clone = store.clone();
@@ -1347,6 +1348,8 @@ pub async fn set_switch_config(
     }
 
     drop(config);
+    // A switch that was removed earlier counts as configured again.
+    store.forget_removed_switches().await;
 
     (
         if is_new { StatusCode::CREATED } else { StatusCode::OK },
@@ -1595,11 +1598,7 @@ pub async fn delete_switch_config(
 
     if config.switches.len() < original_len {
         drop(config);
-        // A deleted switch's cached mac-table entry would otherwise sit in
-        // memory forever -- unreachable (nothing can query a switch that
-        // no longer exists) but never actively removed either.
-        store.mac_table_cache.write().await.remove(&id);
-        store.port_status_cache.write().await.remove(&id);
+        store.forget_removed_switches().await;
         info!("Deleted switch config for '{}'", id);
         (
             StatusCode::OK,
@@ -2298,15 +2297,15 @@ pub(crate) async fn refresh_all_lookups_once(store: &ConfigStore) {
                 let poe = |name: &str| model.port_supports_poe(name.strip_prefix("port").unwrap_or(name));
                 match crate::snmp::lookup::fetch_port_status(&target, poe).await {
                     Ok((entries, raw)) => {
-                        store.port_status_cache.write().await.insert(
-                            id.clone(),
+                        store.cache_port_status(
+                            &id,
                             crate::config::CachedPortStatus {
                                 entries,
                                 raw_output: raw,
                                 fetched_at: chrono::Utc::now(),
                                 generation_id: uuid::Uuid::new_v4(),
                             },
-                        );
+                        ).await;
                         debug!("lookup refresher: refreshed port-status cache for '{}' over SNMP", id);
                         with_port_status = false;
                     }
@@ -2319,30 +2318,30 @@ pub(crate) async fn refresh_all_lookups_once(store: &ConfigStore) {
             Ok(lookups) => {
                 match lookups.mac_table {
                     Ok((entries, raw)) => {
-                        store.mac_table_cache.write().await.insert(
-                            id.clone(),
+                        store.cache_mac_table(
+                            &id,
                             crate::config::CachedMacTable {
                                 entries,
                                 raw_output: raw,
                                 fetched_at: chrono::Utc::now(),
                                 generation_id: uuid::Uuid::new_v4(),
                             },
-                        );
+                        ).await;
                         debug!("lookup refresher: refreshed mac-table cache for '{}'", id);
                     }
                     Err(e) => warn!("lookup refresher: mac-table for '{}' failed: {}", id, e),
                 }
                 match lookups.port_status {
                     Some(Ok((entries, raw))) => {
-                        store.port_status_cache.write().await.insert(
-                            id.clone(),
+                        store.cache_port_status(
+                            &id,
                             crate::config::CachedPortStatus {
                                 entries,
                                 raw_output: raw,
                                 fetched_at: chrono::Utc::now(),
                                 generation_id: uuid::Uuid::new_v4(),
                             },
-                        );
+                        ).await;
                         debug!("lookup refresher: refreshed port-status cache for '{}'", id);
                     }
                     Some(Err(e)) => warn!("lookup refresher: port-status for '{}' failed: {}", id, e),
@@ -2386,15 +2385,15 @@ pub(crate) async fn refresh_snmp_port_status_of(store: &ConfigStore, switch_conf
     let poe = |name: &str| model.port_supports_poe(name.strip_prefix("port").unwrap_or(name));
     match crate::snmp::lookup::fetch_port_status(&target, poe).await {
         Ok((entries, raw)) => {
-            store.port_status_cache.write().await.insert(
-                switch_config.id.clone(),
+            store.cache_port_status(
+                &switch_config.id,
                 crate::config::CachedPortStatus {
                     entries,
                     raw_output: raw,
                     fetched_at: chrono::Utc::now(),
                     generation_id: uuid::Uuid::new_v4(),
                 },
-            );
+            ).await;
             debug!("SNMP port-status refresher: refreshed '{}'", switch_config.id);
         }
         Err(e) => warn!("SNMP port-status refresher: '{}' failed: {:#}", switch_config.id, e),
@@ -2402,7 +2401,7 @@ pub(crate) async fn refresh_snmp_port_status_of(store: &ConfigStore, switch_conf
     // The unit totals ride along; a switch without the table simply has none.
     match crate::snmp::lookup::fetch_poe_unit(&target).await {
         Ok(Some(unit)) => {
-            store.poe_unit_cache.write().await.insert(switch_config.id.clone(), crate::config::CachedPoeUnit { unit });
+            store.cache_poe_unit(&switch_config.id, crate::config::CachedPoeUnit { unit }).await;
         }
         Ok(None) => {}
         Err(e) => warn!("SNMP port-status refresher: PoE totals of '{}' failed: {:#}", switch_config.id, e),
@@ -2527,15 +2526,15 @@ pub async fn get_mac_table(
         Ok((entries, raw)) => {
             let fetched_at = chrono::Utc::now();
             let generation_id = uuid::Uuid::new_v4();
-            store.mac_table_cache.write().await.insert(
-                id.clone(),
+            store.cache_mac_table(
+                &id,
                 crate::config::CachedMacTable {
                     entries: entries.clone(),
                     raw_output: raw.clone(),
                     fetched_at,
                     generation_id,
                 },
-            );
+            ).await;
             let mut headers = cache_headers(fetched_at, max_age, generation_id);
             data_source_headers(&mut headers, "console", false);
             (
@@ -2624,15 +2623,15 @@ pub async fn get_port_status(
                     Ok((entries, raw)) => {
                         let fetched_at = chrono::Utc::now();
                         let generation_id = uuid::Uuid::new_v4();
-                        store.port_status_cache.write().await.insert(
-                            id.clone(),
+                        store.cache_port_status(
+                            &id,
                             crate::config::CachedPortStatus {
                                 entries: entries.clone(),
                                 raw_output: raw.clone(),
                                 fetched_at,
                                 generation_id,
                             },
-                        );
+                        ).await;
                         let mut headers = cache_headers(fetched_at, max_age, generation_id);
                         data_source_headers(&mut headers, "snmp", false);
                         return (StatusCode::OK, headers, Json(json!({"switch_id": id, "entries": entries, "raw_output": raw})))
@@ -2674,15 +2673,15 @@ pub async fn get_port_status(
         Ok((entries, raw)) => {
             let fetched_at = chrono::Utc::now();
             let generation_id = uuid::Uuid::new_v4();
-            store.port_status_cache.write().await.insert(
-                id.clone(),
+            store.cache_port_status(
+                &id,
                 crate::config::CachedPortStatus {
                     entries: entries.clone(),
                     raw_output: raw.clone(),
                     fetched_at,
                     generation_id,
                 },
-            );
+            ).await;
             let mut headers = cache_headers(fetched_at, max_age, generation_id);
             data_source_headers(&mut headers, "console", fell_back);
             (
