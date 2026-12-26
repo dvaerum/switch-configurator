@@ -87,6 +87,7 @@ pub async fn start(
 
                     // Re-initialize switch status with new configuration
                     store.status.initialize_switches(&new_config.switches).await;
+                    store.prune_caches(&new_config.switches).await;
 
                     // Apply configuration to all switches (with conflict detection)
                     if let Err(e) = apply_all_configurations(&new_config, &store.status, &store.session_pool).await {
@@ -341,4 +342,76 @@ fn extract_affected_switch(error_msg: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{CachedMacTable, CachedPortStatus};
+    use std::time::Duration;
+
+    // The serial device does not exist, so the apply that follows a reload reaches no hardware.
+    const ONLY_KEPT: &str = r#"
+switches:
+  - id: kept-sw
+    hostname: kept-sw
+    model: Aruba2540_24G
+    management_ip: 192.0.2.1
+    credentials:
+      connection_type: serial
+      username: admin
+      serial_device: /dev/nonexistent-watcher-test
+      baud_rate: 9600
+    vlans: []
+    ports: []
+"#;
+
+    #[tokio::test]
+    async fn reload_drops_cache_entries_of_removed_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.yaml");
+        std::fs::write(&file, ONLY_KEPT).unwrap();
+        let (config, _) = AppConfig::load(&file).unwrap();
+        let store = ConfigStore::new(config, 0);
+        for id in ["kept-sw", "gone-sw"] {
+            store.mac_table_cache.write().await.insert(
+                id.to_string(),
+                CachedMacTable {
+                    entries: vec![],
+                    raw_output: String::new(),
+                    fetched_at: chrono::Utc::now(),
+                    generation_id: uuid::Uuid::new_v4(),
+                },
+            );
+            store.port_status_cache.write().await.insert(
+                id.to_string(),
+                CachedPortStatus {
+                    entries: vec![],
+                    raw_output: String::new(),
+                    fetched_at: chrono::Utc::now(),
+                    generation_id: uuid::Uuid::new_v4(),
+                },
+            );
+        }
+
+        let task = tokio::spawn(start(file.clone(), vec![], store.clone()));
+        let pruned = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                // Rewritten each round because the watch may not be in place yet.
+                std::fs::write(&file, ONLY_KEPT).unwrap();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                if !store.mac_table_cache.read().await.contains_key("gone-sw")
+                    && !store.port_status_cache.read().await.contains_key("gone-sw")
+                {
+                    break;
+                }
+            }
+        })
+        .await;
+        task.abort();
+
+        assert!(pruned.is_ok(), "the removed switch kept its cache entries");
+        assert!(store.mac_table_cache.read().await.contains_key("kept-sw"));
+        assert!(store.port_status_cache.read().await.contains_key("kept-sw"));
+    }
 }

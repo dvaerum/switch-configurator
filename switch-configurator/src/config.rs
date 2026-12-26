@@ -582,6 +582,13 @@ impl ConfigStore {
         }
     }
 
+    /// Drops the cached lookups of switches a full reload no longer lists.
+    pub async fn prune_caches(&self, switches: &[SwitchConfig]) {
+        let live: std::collections::HashSet<&str> = switches.iter().map(|s| s.id.as_str()).collect();
+        self.mac_table_cache.write().await.retain(|id, _| live.contains(id.as_str()));
+        self.port_status_cache.write().await.retain(|id, _| live.contains(id.as_str()));
+    }
+
     pub fn emit_event(&self, mut event: SseEvent) {
         if let SseEvent::PoeSet { stage, status, .. } | SseEvent::PoeReset { stage, status, .. } = &mut event {
             status.get_or_insert_with(|| poe_status_for_stage(stage).to_string());

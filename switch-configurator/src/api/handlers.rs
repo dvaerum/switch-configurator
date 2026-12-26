@@ -1037,24 +1037,7 @@ pub async fn reload_config(State(store): State<ConfigStore>) -> impl IntoRespons
     // Re-initialize switch statuses with updated configuration
     store.status.initialize_switches(&new_config.switches).await;
 
-    // Prune any mac-table cache entries for switches no longer present --
-    // this full-config reload can drop switches entirely (unlike the
-    // single-switch reload path below), and a dropped switch's cache entry
-    // would otherwise sit in memory forever, unreachable but never removed.
-    {
-        let live_ids: std::collections::HashSet<&str> =
-            new_config.switches.iter().map(|s| s.id.as_str()).collect();
-        store
-            .mac_table_cache
-            .write()
-            .await
-            .retain(|id, _| live_ids.contains(id.as_str()));
-        store
-            .port_status_cache
-            .write()
-            .await
-            .retain(|id, _| live_ids.contains(id.as_str()));
-    }
+    store.prune_caches(&new_config.switches).await;
 
     // Track which switches we'll configure and which are busy
     let mut switches_to_configure = Vec::new();

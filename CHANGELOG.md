@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **A switch removed by editing the YAML no longer keeps its cached lookups**: the file watcher's reload now drops the mac-table and port-status cache entries of switches that are gone, as `POST /config/reload` already did.
 - **No more compiler or clippy warnings** (`switch-configurator` 0.35.2, `switch-configurator-ui` patch bump): the binary no longer compiles every module a second time (it uses the library), which had doubled most warnings. The rest are fixed: dead code removed or marked test-only, regexes compiled once instead of per loop, unused variables and imports dropped, complex types named, and two unreachable `match` arms removed in the Aruba and Cisco trap handling. No behaviour change.
 
 ### Added
