@@ -364,26 +364,16 @@ pub(crate) async fn apply_config_impl(
 }
 
 /// Preview the diff and CLI commands that would be applied, without executing them.
-/// Accepts an optional `current_state` in the request body; if omitted, connects to
-/// the switch to read the current running configuration.
+/// Accepts an optional `current_state` in the request body; if omitted, waits for
+/// the switch's turn (like `get_config`) and reads its running configuration.
 pub async fn preview_diff(
     State(store): State<ConfigStore>,
     Path(id): Path<String>,
     Json(body): Json<PreviewDiffRequest>,
-) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let config = store.config.read().await;
-
-    let switch_config = config
-        .switches
-        .iter()
-        .find(|s| s.id == id)
-        .ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(json!({"error": format!("Switch '{}' not found", id)})),
-            )
-        })?
-        .clone();
+) -> Result<impl IntoResponse, axum::response::Response> {
+    let Some((switch_config, ticket)) = store.find_for_queue(&id).await else {
+        return Err((StatusCode::NOT_FOUND, Json(json!({"error": format!("Switch '{}' not found", id)}))).into_response());
+    };
 
     // The vendor resolves SNMP `auto` managers when it is built; the preview
     // must diff against the same concrete addresses.
@@ -395,41 +385,7 @@ pub async fn preview_diff(
 
     let current_state = match body.current_state {
         Some(state) => state,
-        None => {
-            // Connect to switch and parse current state
-            drop(config);
-            // Opens its own connection; the console is exclusive, so free a
-            // kept-open session first (only ever closes an idle one).
-            store.session_pool.close_idle(&id).await;
-            let mut vendor = vendors::create_vendor_with_runtime(
-                &switch_config,
-                &crate::config::RuntimeConfig::default(),
-                switch_config.settings.enforce_port_config,
-            )
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": format!("Failed to create vendor: {}", e)})),
-                )
-            })?;
-
-            vendor.connect().await.map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": format!("Failed to connect: {}", e)})),
-                )
-            })?;
-
-            let state = vendor.parse_current_state().await.map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": format!("Failed to parse state: {}", e)})),
-                )
-            })?;
-
-            let _ = vendor.disconnect().await;
-            state
-        }
+        None => read_current_state(&store, &switch_config, &ticket).await?,
     };
 
     let diff = crate::diff::compute_diff(
@@ -449,6 +405,7 @@ pub async fn preview_diff(
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": format!("Failed to create vendor: {}", e)})),
         )
+            .into_response()
     })?;
 
     let commands = vendor.generate_commands_for_diff(&diff);
@@ -461,6 +418,30 @@ pub async fn preview_diff(
         "diff": diff,
         "commands": commands,
     }))))
+}
+
+/// The switch's state, read over a console session of its own during its turn.
+async fn read_current_state(
+    store: &ConfigStore,
+    switch_config: &SwitchConfig,
+    ticket: &crate::status::QueueTicket,
+) -> Result<crate::models::SwitchState, axum::response::Response> {
+    let failed = |what: &str, e: crate::vendors::traits::VendorError| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": format!("Failed to {}: {}", what, e)}))).into_response()
+    };
+    let _guard = store
+        .status
+        .acquire_with_ticket(ticket, QUEUE_MAX_WAIT_SYNC)
+        .await
+        .map_err(|e| queue_error_response(&switch_config.id, e))?;
+
+    let mut vendor = store.session_pool.open_own(switch_config).await.map_err(|e| failed("connect", e))?;
+    let state = vendor.parse_current_state().await;
+    if let Err(e) = vendor.disconnect().await {
+        // The state is already read (or has its own error); the session is dropped either way.
+        warn!("Failed to disconnect from {}: {}", switch_config.id, e);
+    }
+    state.map_err(|e| failed("parse state", e))
 }
 
 /// Save switch config changes to an overlay YAML file in the config folder
@@ -1056,8 +1037,8 @@ pub async fn reload_config(State(store): State<ConfigStore>) -> impl IntoRespons
 /// POST /switches/{id}/reload
 ///
 /// This does the same as POST /config/reload but only applies to one switch.
-/// It re-reads YAML files from disk, updates in-memory config, and applies
-/// only to the specified switch.
+/// It re-reads YAML files from disk, updates in-memory config, and queues an
+/// apply for the specified switch only: a busy switch is not refused.
 ///
 /// Returns 202 Accepted immediately and processes in background.
 pub async fn reload_switch_config(
@@ -1065,25 +1046,6 @@ pub async fn reload_switch_config(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     info!("Switch-specific reload requested for: {}", id);
-
-    // Atomically check-and-mark busy FIRST (before doing any I/O). Held for
-    // the rest of this function; if any of the error paths below return
-    // early, the guard drops here and releases the flag automatically —
-    // only the final success path (spawning apply_config_impl) needs to
-    // explicitly move it onward.
-    let guard = match store.status.try_acquire_configuring(id.clone()).await {
-        Some(guard) => guard,
-        None => {
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": format!("Switch '{}' is already being configured", id),
-                    "switch_id": id
-                })),
-            )
-                .into_response();
-        }
-    };
 
     // Get config paths from status tracker
     let config_paths = match store.status.get_config_paths().await {
@@ -1122,22 +1084,20 @@ pub async fn reload_switch_config(
         }
     };
 
-    // Update validation failures
-    *store.validation_failures.write().await = validation_failures;
-
     // Find the specific switch in the new config
-    let switch_config = match new_config.switches.iter().find(|s| s.id == id) {
-        Some(cfg) => cfg.clone(),
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({
-                    "error": format!("Switch with id '{}' not found in configuration files", id)
-                })),
-            )
-                .into_response();
-        }
+    let Some(switch_config) = new_config.switches.iter().find(|s| s.id == id).cloned() else {
+        let error = match validation_failures.iter().find(|f| f.switch_id == id) {
+            Some(failure) => format!("Switch with id '{}' failed validation: {}", id, failure.error),
+            None => format!("Switch with id '{}' not found in configuration files", id),
+        };
+        // As POST /config/reload does: it leaves the configuration, and unless it
+        // is merely invalid, what waits for it is cancelled.
+        store.config.write().await.switches.retain(|s| s.id != id);
+        *store.validation_failures.write().await = validation_failures;
+        store.forget_removed_switches().await;
+        return (StatusCode::NOT_FOUND, Json(json!({"error": error}))).into_response();
     };
+    *store.validation_failures.write().await = validation_failures;
 
     // Update the in-memory config for just this switch
     {
@@ -1154,21 +1114,13 @@ pub async fn reload_switch_config(
     store.status.initialize_switches(std::slice::from_ref(&switch_config)).await;
     store.forget_removed_switches().await;
 
-    // Spawn background task to apply configuration
-    let store_clone = store.clone();
-    let id_clone = id.clone();
-    let switch_config_clone = switch_config.clone();
-
-    tokio::spawn(async move {
-        match apply_config_impl(store_clone, id_clone.clone(), switch_config_clone, guard).await {
-            Ok(results) => {
-                info!("Reload+apply completed for switch '{}': {} results", id_clone, results.len());
-            }
-            Err(e) => {
-                error!("Reload+apply failed for switch '{}': {}", id_clone, e);
-            }
-        }
-    });
+    if let QueuedApply::Removed = queue_apply(&store, &id).await {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": crate::status::QueueError::Removed.to_string(), "switch_id": id})),
+        )
+            .into_response();
+    }
 
     (
         StatusCode::ACCEPTED,
@@ -1177,7 +1129,7 @@ pub async fn reload_switch_config(
             "message": format!("Configuration reload and apply started for switch '{}'", id),
             "switch_id": id,
             "poll_url": "/api/status",
-            "hint": "Poll /api/status and check 'currently_configuring' array. When empty or switch not in list, check switches[].last_result for the outcome."
+            "hint": "Poll /api/status; the apply is finished when the switch is in neither 'currently_configuring' nor 'pending_config_reload'. Then check switches[].last_result for the outcome."
         })),
     )
         .into_response()

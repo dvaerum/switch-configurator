@@ -159,6 +159,13 @@ impl SessionPool {
         }
     }
 
+    /// A connected session of the caller's own, never kept, after closing the
+    /// kept one. The caller must hold the switch's queue turn and disconnect.
+    pub async fn open_own(&self, config: &SwitchConfig) -> Result<Box<dyn SwitchVendor>, VendorError> {
+        self.close_idle(&config.id).await;
+        self.opener.open(config).await
+    }
+
     /// Close the kept sessions of switches not in `switch_ids`, and keep none
     /// for them from now on. A checked-out session is closed when released.
     pub async fn retain(&self, switch_ids: HashSet<String>) {

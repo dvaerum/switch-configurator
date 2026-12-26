@@ -79,7 +79,7 @@ Get detailed service status including recent operations, errors, and configurati
 
 **Key Fields:**
 - `currently_configuring`: Array of switch IDs actively being configured (empty when idle)
-- `pending_config_reload`: Array of switch IDs whose file-watcher or `POST /config/reload` apply is waiting for its turn (it is also counted in `queued_operations`)
+- `pending_config_reload`: Array of switch IDs whose file-watcher or reload apply is waiting for its turn (it is also counted in `queued_operations`)
 
 **Example:**
 
@@ -193,7 +193,7 @@ Apply the **in-memory** configuration to a specific switch. This does NOT re-rea
 
 Poll `/api/status` to check progress:
 - `currently_configuring`: Array of switch IDs currently being configured (empty when idle)
-- `pending_config_reload`: Array of switch IDs whose file-watcher or `POST /config/reload` apply is waiting for its turn
+- `pending_config_reload`: Array of switch IDs whose file-watcher or reload apply is waiting for its turn
 - `switches[].last_result`: Shows the outcome after completion
 
 ```bash
@@ -240,13 +240,11 @@ A switch handles one console session at a time (~10-14s each over serial). Opera
 | Operation | While busy | Gives up after |
 |-----------|-----------|----------------|
 | `apply`, `poe-reset`, `poe-on`, `poe-off` | `202` at once, runs in turn | 10 min (reported via `last_result` / SSE `failed`) |
-| `mac-table` (cache miss), `port-status`, `config` | request waits | 90s, then `503` + `Retry-After` |
-| `POST /config/reload`, file watcher | `202` / in the background, runs in turn | never |
+| `mac-table` (cache miss), `port-status`, `config`, `preview-diff` without `current_state` | request waits | 90s, then `503` + `Retry-After` |
+| `POST /config/reload`, `POST /switches/{id}/reload`, file watcher | `202` / in the background, runs in turn | never |
 | Background mac-table refresher | skipped for that cycle | — |
 
-`GET /api/status` lists switches with waiting operations in `queued_operations` (`{"switch-01": 2}`). A queued `mac-table` request re-checks the cache once it gets its turn, so requests that piled up behind a refresh are served from it without extra console sessions. `POST /switches/{id}/reload` does not queue: a busy switch is refused (`409`).
-
-The file watcher and `POST /config/reload` share one waiting apply per switch, with no time limit: changes and reloads made while it waits are covered by it, because it reads the configuration when its turn comes. Each switch waits on its own, so a busy one does not delay the others. If the switch fails validation by then, nothing is applied (see `validation_failures`); the next valid change applies it. Removing a switch [cancels its queue](#removed-switches).
+`GET /api/status` lists switches with waiting operations in `queued_operations` (`{"switch-01": 2}`). A queued `mac-table` request re-checks the cache once it gets its turn, so requests that piled up behind a refresh are served from it without extra console sessions. The file watcher and both reload endpoints share one waiting apply per switch, with no time limit: changes and reloads made while it waits are covered by it, because it reads the configuration when its turn comes. Each switch waits on its own, so a busy one does not delay the others. If the switch fails validation by then, nothing is applied (see `validation_failures`); the next valid change applies it. Removing a switch [cancels its queue](#removed-switches).
 
 **Session reuse (FortiSwitch):** the console session stays open between queued operations (one login for a burst) and is closed after 30s idle, so a lookup that arrives right behind another costs ~2s instead of ~12s. A stale or failed session is replaced automatically.
 
@@ -259,12 +257,13 @@ Reload configuration from YAML files on disk and apply to a **specific switch** 
 **⚡ This endpoint is always asynchronous** - it returns immediately with `202 Accepted` and processes the configuration in the background. Poll `/api/status` to monitor progress.
 
 **What it does:**
-1. Validates switch is not busy
-2. Re-reads all YAML configuration files from disk
-3. Merges configs (if using multi-config mode)
-4. Updates in-memory config for the specified switch only
-5. Returns `202 Accepted` immediately
-6. In background: Applies configuration to the switch
+1. Re-reads all YAML configuration files from disk
+2. Merges configs (if using multi-config mode)
+3. Updates in-memory config for the specified switch only
+4. Returns `202 Accepted` immediately
+5. In background: applies the configuration when the switch is free (see [Per-switch operation queue](#per-switch-operation-queue)). A busy switch is not refused
+
+As with `POST /config/reload`, a switch that is gone from the files or fails validation is taken out of the in-memory config and nothing is applied to it. This also drops a switch that exists only in memory (`PUT .../desired-config`). What waits for a [removed](#removed-switches) switch is cancelled; a switch that only fails validation keeps it.
 
 **When to use:**
 - After manually editing YAML files and want to apply to just one switch
@@ -293,7 +292,7 @@ Reload configuration from YAML files on disk and apply to a **specific switch** 
   "message": "Configuration reload and apply started for switch 'aruba-office-01'",
   "switch_id": "aruba-office-01",
   "poll_url": "/api/status",
-  "hint": "Poll /api/status and check 'currently_configuring' array. When empty or switch not in list, check switches[].last_result for the outcome."
+  "hint": "Poll /api/status; the apply is finished when the switch is in neither 'currently_configuring' nor 'pending_config_reload'. Then check switches[].last_result for the outcome."
 }
 ```
 
@@ -305,12 +304,9 @@ Reload configuration from YAML files on disk and apply to a **specific switch** 
   "error": "Switch with id 'unknown-id' not found in configuration files"
 }
 ```
-
-- `409 CONFLICT` - Switch is busy
 ```json
 {
-  "error": "Switch 'switch-01' is already being configured",
-  "switch_id": "switch-01"
+  "error": "Switch with id 'switch-01' failed validation: <reason>"
 }
 ```
 
@@ -446,6 +442,21 @@ echo "=== Actual ===" && curl -s http://localhost:4002/switches/aruba-office-01/
 - Useful for backup, verification, troubleshooting, and comparing desired vs actual state
 - The `raw_config` format is vendor-specific (Aruba CLI, Cisco IOS, FortiSwitch CLI)
 - Waits for its turn in the [switch's queue](#per-switch-operation-queue) and holds it for the whole console session: `503` + `Retry-After` after 90s, `404` if the switch is removed while it waits
+
+---
+
+### Preview Changes
+
+The difference between a switch's state and its in-memory desired config, with the commands an apply would run. Nothing is changed.
+
+**Endpoint:** `POST /switches/{id}/preview-diff`
+
+**Body:** `{}` to read the switch, or `{"current_state": {...}}` (shaped like `parsed_state` of `GET /switches/{id}/config`) to compare against that instead.
+
+**Response:** `200 OK` with `switch_id`, `has_changes`, `diff` and `commands`.
+
+- Without `current_state` it waits for its turn like `GET /switches/{id}/config`: `503` + `Retry-After` after 90s, `404` if the switch is removed while it waits. With `current_state` it opens no session and never waits
+- `404 NOT FOUND` for an unknown switch
 
 ---
 
@@ -1143,7 +1154,7 @@ curl -X DELETE http://localhost:4002/switches/old-switch-01/desired-config
 What the service remembers about a switch that a `DELETE`, `POST /config/reload` or the file watcher takes out of the configuration:
 
 - **Dropped:** cached mac-table, port status and PoE unit totals, the kept console session (one in use is closed when its operation ends), the `/api/status` entry and the PoE `last_operation`s. An operation still running writes none of it back. It finishes, and stays in `currently_configuring` until then.
-- **Cancelled:** everything still waiting for the switch's turn fails at once with `switch removed from config`, and stays failed if the switch is added again. `mac-table`, `port-status`, `config`, `poe` and `poe-power` requests answer `404`; `poe-on` / `poe-off` / `poe-reset` send a `failed` event; a PoE batch reports the ports of its not-yet-started chunks as failed; an accepted apply is listed in `recent_errors`; a waiting file-watcher or `POST /config/reload` apply is logged.
+- **Cancelled:** everything still waiting for the switch's turn fails at once with `switch removed from config`, and stays failed if the switch is added again. `mac-table`, `port-status`, `config`, `preview-diff`, `poe` and `poe-power` requests answer `404`; `poe-on` / `poe-off` / `poe-reset` send a `failed` event; a PoE batch reports the ports of its not-yet-started chunks as failed; an accepted apply is listed in `recent_errors`; a waiting file-watcher or reload apply is logged.
 - **Kept:** the [link-trap counts](#snmp-traps-link-changes), also in the state file. `/metrics` leaves them out until the switch is configured again, then they continue.
 - **Listed but failing validation** (see `validation_failures` in `/api/status`) is not removed: nothing waiting is cancelled, and the status entry and `last_operation`s are kept too. The rest is dropped as above.
 

@@ -97,7 +97,7 @@ struct StatusTrackerInner {
     last_config_error: Option<ConfigLoadError>,
     /// Set of switch IDs currently being configured (allows parallel applies to different switches)
     currently_configuring: HashMap<String, HeldTurn>,
-    /// File-watcher and `POST /config/reload` applies still waiting for their turn, at most one per switch.
+    /// File-watcher and reload applies still waiting for their turn, at most one per switch.
     waiting_reloads: HashMap<String, QueueTicket>,
     /// Per-switch FIFO turnstile: the switch's serial line / session can
     /// serve exactly one operation at a time, and tokio's semaphore hands

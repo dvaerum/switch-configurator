@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
-use super::handlers::{get_config, reload_config};
+use super::handlers::{get_config, preview_diff, reload_config, reload_switch_config, PreviewDiffRequest};
 use crate::config::{AppConfig, ConfigStore};
 
 /// `GET /config` opens its own session, so an unreachable switch is enough.
@@ -224,6 +224,207 @@ async fn a_reload_shares_the_apply_the_file_watcher_has_waiting() {
     for apply in watcher {
         apply.await.unwrap();
     }
+    f.settled().await;
+    assert_eq!(f.apply_count().await, 1);
+}
+
+/// Opens mock sessions, recording each open (and whether the turn was held) and disconnect.
+#[derive(Clone)]
+struct MockSwitch {
+    status: crate::status::StatusTracker,
+    readable: bool,
+    opens_with_turn: Arc<std::sync::Mutex<Vec<bool>>>,
+    disconnects: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl crate::session_pool::SessionOpener for MockSwitch {
+    async fn open(
+        &self,
+        _config: &crate::models::SwitchConfig,
+    ) -> Result<Box<dyn crate::vendors::SwitchVendor>, crate::vendors::traits::VendorError> {
+        let held = self.status.is_currently_configuring("sw").await;
+        self.opens_with_turn.lock().unwrap().push(held);
+        let mut vendor = crate::vendors::tests::MockVendor::new();
+        let readable = self.readable;
+        vendor.expect_parse_current_state().returning(move || {
+            if readable {
+                Ok(Default::default())
+            } else {
+                Err(crate::vendors::traits::VendorError::CommandError("example".to_string()))
+            }
+        });
+        vendor.expect_supports_session_reuse().returning(|| true);
+        let disconnects = self.disconnects.clone();
+        vendor.expect_disconnect().returning(move || {
+            disconnects.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        Ok(Box::new(vendor))
+    }
+}
+
+impl Fixture {
+    /// A store whose switch `sw` answers through `MockSwitch`.
+    async fn mocked(readable: bool) -> (Self, MockSwitch) {
+        let mut f = Self::new(&serial_switch("sw")).await;
+        let mock = MockSwitch {
+            status: f.store.status.clone(),
+            readable,
+            opens_with_turn: Default::default(),
+            disconnects: Default::default(),
+        };
+        f.store.session_pool = crate::session_pool::SessionPool::new(Arc::new(mock.clone()), Duration::from_secs(30));
+        (f, mock)
+    }
+
+    fn preview(&self, current_state: Option<crate::models::SwitchState>) -> tokio::task::JoinHandle<Response> {
+        let store = self.store.clone();
+        tokio::spawn(async move {
+            let request = axum::Json(PreviewDiffRequest { current_state });
+            preview_diff(State(store), Path("sw".to_string()), request)
+                .await
+                .map(IntoResponse::into_response)
+                .unwrap_or_else(IntoResponse::into_response)
+        })
+    }
+}
+
+#[tokio::test]
+async fn preview_waits_its_turn_and_closes_the_kept_session_and_its_own() {
+    let (f, mock) = Fixture::mocked(true).await;
+    let held = f.hold().await;
+    let request = f.preview(None);
+    queued(&f.store).await;
+    let config = f.store.config.read().await.switches[0].clone();
+    f.store.session_pool.checkout(&config).await.unwrap().release().await;
+    held.release().await;
+
+    assert_eq!(request.await.unwrap().status(), StatusCode::OK);
+    assert_eq!(mock.opens_with_turn.lock().unwrap().last(), Some(&true));
+    assert_eq!(mock.disconnects.load(Ordering::SeqCst), 2);
+    until(async || f.is_free().await).await;
+}
+
+#[tokio::test]
+async fn preview_disconnects_when_the_state_cannot_be_read() {
+    let (f, mock) = Fixture::mocked(false).await;
+    let response = f.preview(None).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body(response).await["error"].as_str().unwrap().starts_with("Failed to parse state"));
+    assert_eq!(mock.disconnects.load(Ordering::SeqCst), 1);
+    until(async || f.is_free().await).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn preview_gives_up_like_get_config_when_its_turn_never_comes() {
+    let (f, mock) = Fixture::mocked(true).await;
+    let _held = f.hold().await;
+    let response = f.preview(None).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()["retry-after"], "30");
+    assert!(mock.opens_with_turn.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn preview_of_a_switch_removed_while_waiting_is_not_found() {
+    let (f, mock) = Fixture::mocked(true).await;
+    let _held = f.hold().await;
+    let request = f.preview(None);
+    queued(&f.store).await;
+    f.store.config.write().await.switches.clear();
+    f.store.forget_removed_switches().await;
+
+    let response = request.await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(body(response).await["error"], "switch removed from config");
+    assert!(mock.opens_with_turn.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn preview_with_a_current_state_does_not_wait_or_open_anything() {
+    let (f, mock) = Fixture::mocked(true).await;
+    let _held = f.hold().await;
+    let response = tokio::time::timeout(Duration::from_secs(5), f.preview(Some(Default::default()))).await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(mock.opens_with_turn.lock().unwrap().is_empty());
+}
+
+impl Fixture {
+    async fn reload_one(&self) -> (StatusCode, Value) {
+        let response = reload_switch_config(State(self.store.clone()), Path("sw".to_string())).await.into_response();
+        (response.status(), body(response).await)
+    }
+
+    fn write(&self, switches: &str) {
+        std::fs::write(&self.file, format!("switches:{}{switches}", if switches.is_empty() { " []" } else { "\n" })).unwrap();
+    }
+
+    async fn configured(&self) -> usize {
+        self.store.config.read().await.switches.len()
+    }
+
+    async fn pending(&self) -> Vec<String> {
+        self.store.status.get_status(0).await.pending_config_reload
+    }
+}
+
+#[tokio::test]
+async fn single_reloads_of_a_busy_switch_share_one_apply_of_the_latest_config() {
+    let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fixture::new(&ssh_switch("sw", first.local_addr().unwrap().port())).await;
+    let held = f.hold().await;
+
+    let (status, response) = f.reload_one().await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{response}");
+    f.write(&ssh_switch("sw", second.local_addr().unwrap().port()));
+    assert_eq!(f.reload_one().await.0, StatusCode::ACCEPTED);
+    f.reload().await;
+    assert_eq!(f.pending().await, ["sw"]);
+
+    let accept = tokio::spawn(async move { while second.accept().await.is_ok() {} });
+    held.release().await;
+    f.settled().await;
+    accept.abort();
+    assert_eq!(f.apply_count().await, 1);
+    assert!(tokio::time::timeout(Duration::from_millis(200), first.accept()).await.is_err(), "the old config was applied");
+}
+
+#[tokio::test]
+async fn a_single_reload_of_a_switch_gone_from_the_files_forgets_it_and_cancels_its_waiting_apply() {
+    let f = Fixture::new(&serial_switch("sw")).await;
+    let _held = f.hold().await;
+    f.reload_one().await;
+    assert_eq!(f.pending().await, ["sw"]);
+
+    f.write("");
+    let (status, response) = f.reload_one().await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{response}");
+    assert_eq!(f.configured().await, 0);
+    assert!(f.pending().await.is_empty());
+    assert!(f.store.status.get_status(0).await.switches.is_empty());
+}
+
+#[tokio::test]
+async fn a_single_reload_of_a_switch_that_fails_validation_applies_nothing_until_it_is_fixed() {
+    let f = Fixture::new(&serial_switch("sw")).await;
+    let held = f.hold().await;
+    f.reload_one().await;
+
+    f.write(&serial_switch("sw").replace("    management_ip: 192.0.2.1\n", ""));
+    let (status, response) = f.reload_one().await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(response["error"].as_str().unwrap().contains("failed validation"), "{response}");
+    assert_eq!(f.configured().await, 0);
+    assert_eq!(f.pending().await, ["sw"], "a listed switch keeps what waits for it");
+
+    held.release().await;
+    f.settled().await;
+    assert_eq!(f.apply_count().await, 0);
+
+    f.write(&serial_switch("sw"));
+    assert_eq!(f.reload_one().await.0, StatusCode::ACCEPTED);
     f.settled().await;
     assert_eq!(f.apply_count().await, 1);
 }

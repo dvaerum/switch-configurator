@@ -169,7 +169,7 @@ pub(crate) enum QueuedApply {
 }
 
 /// Has the switch's configuration applied when its turn comes. Shared by the
-/// file watcher and `POST /config/reload`: at most one such apply waits per switch.
+/// file watcher and the reload endpoints: at most one such apply waits per switch.
 pub(crate) async fn queue_apply(store: &ConfigStore, id: &str) -> QueuedApply {
     let Some((_, ticket)) = store.find_for_queue(id).await else { return QueuedApply::Removed };
     if !store.status.add_waiting_reload(&ticket).await {

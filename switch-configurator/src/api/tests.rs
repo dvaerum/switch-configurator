@@ -543,51 +543,6 @@ async fn test_reload_switch_config_no_config_paths() {
 }
 
 #[tokio::test]
-async fn test_reload_switch_config_conflict_when_busy() {
-    // Test that reload_switch_config returns 409 when switch is currently being configured
-    use std::path::PathBuf;
-    use crate::status::ConfigMetadata;
-    use chrono::Utc;
-
-    let store = create_test_config_store();
-
-    // Set config metadata so the endpoint doesn't fail early
-    store.status.set_config_metadata(ConfigMetadata {
-        config_file: PathBuf::from("/nonexistent/config.yaml"),
-        config_folders: vec![],
-        last_loaded: Utc::now(),
-        switches_count: 2,
-    }).await;
-
-    // Mark switch as being configured
-    store.status.set_currently_configuring("test-sw-01".to_string()).await;
-
-    let response = reload_switch_config(
-        axum::extract::State(store.clone()),
-        axum::extract::Path("test-sw-01".to_string()),
-    )
-    .await
-    .into_response();
-
-    // Should return 409 CONFLICT before trying to reload YAML
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let json: Value = serde_json::from_slice(&body).unwrap();
-
-    assert!(json["error"]
-        .as_str()
-        .unwrap()
-        .contains("is already being configured"));
-    assert_eq!(json["switch_id"], "test-sw-01");
-
-    // Clean up
-    store.status.clear_currently_configuring("test-sw-01").await;
-}
-
-#[tokio::test]
 async fn test_status_endpoint() {
     let store = create_test_config_store_async().await;
     let response = status(axum::extract::State(store))
