@@ -132,5 +132,6 @@ switches:
 #   settings:
 #     ssh_timeout_secs: 30
 #     max_retries: 3
+#     turn_warn_after_secs: 600   # warn (log and /metrics) when the console turn is held longer
 #     dry_run: false
 #     enforce_port_config: false

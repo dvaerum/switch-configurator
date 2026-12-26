@@ -1,4 +1,5 @@
 use crate::api::API_ENDPOINTS;
+use crate::config::AppConfig;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -7,15 +8,34 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::task::JoinHandle;
 use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
+use tracing::warn;
 
 /// Maximum number of errors to track
 const MAX_ERRORS: usize = 50;
+
+/// A console turn held this long is reported (log and `/metrics`), unless the
+/// switch sets `settings.turn_warn_after_secs`. Nothing is cancelled or released.
+pub const TURN_WARN_AFTER: Duration = Duration::from_secs(10 * 60);
+
+struct HeldTurn {
+    since: tokio::time::Instant,
+    warn_after: Duration,
+}
+
+impl HeldTurn {
+    fn starting_now() -> Self {
+        Self { since: tokio::time::Instant::now(), warn_after: TURN_WARN_AFTER }
+    }
+}
 
 /// Service-wide status tracking
 #[derive(Clone)]
 pub struct StatusTracker {
     inner: Arc<RwLock<StatusTrackerInner>>,
+    /// The live configuration, for the per-switch settings.
+    config: Option<Arc<RwLock<AppConfig>>>,
 }
 
 /// RAII guard returned by `StatusTracker::try_acquire_configuring`. Clears
@@ -34,6 +54,8 @@ pub struct ConfiguringGuard {
     /// Set by `release()` to skip the spawn-on-drop path when the caller
     /// already released explicitly (avoids a redundant spawned task).
     released: bool,
+    /// Warns if the turn is still held after the switch's threshold.
+    watch: JoinHandle<()>,
 }
 
 impl ConfiguringGuard {
@@ -43,6 +65,7 @@ impl ConfiguringGuard {
     /// doing anything else (e.g. before recording success/failure status
     /// that itself checks busy state).
     pub async fn release(mut self) {
+        self.watch.abort();
         self.tracker.clear_currently_configuring(&self.switch_id).await;
         self.released = true;
         drop(self.permit.take());
@@ -51,6 +74,7 @@ impl ConfiguringGuard {
 
 impl Drop for ConfiguringGuard {
     fn drop(&mut self) {
+        self.watch.abort();
         if self.released {
             return;
         }
@@ -72,7 +96,7 @@ struct StatusTrackerInner {
     config_validation_issues: Vec<String>,
     last_config_error: Option<ConfigLoadError>,
     /// Set of switch IDs currently being configured (allows parallel applies to different switches)
-    currently_configuring: HashSet<String>,
+    currently_configuring: HashMap<String, HeldTurn>,
     /// Set of switch IDs with pending config reload (file watcher queue, max 1 per switch)
     pending_config_reload: HashSet<String>,
     /// Per-switch FIFO turnstile: the switch's serial line / session can
@@ -212,23 +236,83 @@ impl StatusTracker {
                 recent_errors: VecDeque::with_capacity(MAX_ERRORS),
                 config_validation_issues: Vec::new(),
                 last_config_error: None,
-                currently_configuring: HashSet::new(),
+                currently_configuring: HashMap::new(),
                 pending_config_reload: HashSet::new(),
                 gates: HashMap::new(),
             })),
+            config: None,
         }
+    }
+
+    pub fn with_config(mut self, config: Arc<RwLock<AppConfig>>) -> Self {
+        self.config = Some(config);
+        self
+    }
+
+    async fn turn_warn_after(&self, switch_id: &str) -> Duration {
+        let Some(config) = &self.config else { return TURN_WARN_AFTER };
+        config
+            .read()
+            .await
+            .switches
+            .iter()
+            .find(|s| s.id == switch_id)
+            .map_or(TURN_WARN_AFTER, |s| Duration::from_secs(s.settings.turn_warn_after_secs))
+    }
+
+    fn guard(&self, switch_id: String, permit: OwnedSemaphorePermit) -> ConfiguringGuard {
+        ConfiguringGuard {
+            watch: tokio::spawn(self.clone().watch_turn(switch_id.clone())),
+            tracker: self.clone(),
+            switch_id,
+            permit: Some(permit),
+            released: false,
+        }
+    }
+
+    // Runs as its own task so that taking a turn never waits for the config lock.
+    async fn watch_turn(self, switch_id: String) {
+        let warn_after = self.turn_warn_after(&switch_id).await;
+        let since = match self.inner.write().await.currently_configuring.get_mut(&switch_id) {
+            Some(turn) => {
+                turn.warn_after = warn_after;
+                turn.since
+            }
+            None => return,
+        };
+        tokio::time::sleep_until(since + warn_after).await;
+        warn!(
+            "Switch '{}': console turn still held after {}s; nothing is cancelled",
+            switch_id,
+            warn_after.as_secs()
+        );
+    }
+
+    /// Turns held longer than their switch's threshold, with how long so far.
+    pub async fn overdue_turns(&self) -> Vec<(String, Duration)> {
+        let inner = self.inner.read().await;
+        inner
+            .currently_configuring
+            .iter()
+            .filter(|(_, turn)| turn.since.elapsed() >= turn.warn_after)
+            .map(|(id, turn)| (id.clone(), turn.since.elapsed()))
+            .collect()
     }
 
     /// Mark a switch as currently being configured
     pub async fn set_currently_configuring(&self, switch_id: String) {
         let mut inner = self.inner.write().await;
-        inner.currently_configuring.insert(switch_id);
+        inner.currently_configuring.insert(switch_id, HeldTurn::starting_now());
     }
 
     /// Clear the currently configuring status for a specific switch
     pub async fn clear_currently_configuring(&self, switch_id: &str) {
         let mut inner = self.inner.write().await;
-        inner.currently_configuring.remove(switch_id);
+        let Some(turn) = inner.currently_configuring.remove(switch_id) else { return };
+        let held = turn.since.elapsed();
+        if held >= turn.warn_after {
+            warn!("Switch '{}': console turn released after {}s", switch_id, held.as_secs());
+        }
     }
 
     /// Atomically check-and-mark a switch as busy, in a single write-lock
@@ -260,19 +344,14 @@ impl StatusTracker {
     /// hand (nothing in Rust does that automatically without an RAII type).
     pub async fn try_acquire_configuring(&self, switch_id: String) -> Option<ConfiguringGuard> {
         let mut inner = self.inner.write().await;
-        if inner.currently_configuring.contains(&switch_id) || inner.pending_config_reload.contains(&switch_id) {
+        if inner.currently_configuring.contains_key(&switch_id) || inner.pending_config_reload.contains(&switch_id) {
             return None;
         }
         let gate = inner.gates.entry(switch_id.clone()).or_insert_with(SwitchGate::new);
         let permit = gate.turn.clone().try_acquire_owned().ok()?;
-        inner.currently_configuring.insert(switch_id.clone());
+        inner.currently_configuring.insert(switch_id.clone(), HeldTurn::starting_now());
         drop(inner);
-        Some(ConfiguringGuard {
-            tracker: self.clone(),
-            switch_id,
-            permit: Some(permit),
-            released: false,
-        })
+        Some(self.guard(switch_id, permit))
     }
 
     /// Like `try_acquire_configuring`, but instead of failing when the
@@ -298,13 +377,8 @@ impl StatusTracker {
                 .ok()?
                 .expect("switch gate semaphore is never closed")
         };
-        self.inner.write().await.currently_configuring.insert(switch_id.clone());
-        Some(ConfiguringGuard {
-            tracker: self.clone(),
-            switch_id,
-            permit: Some(permit),
-            released: false,
-        })
+        self.inner.write().await.currently_configuring.insert(switch_id.clone(), HeldTurn::starting_now());
+        Some(self.guard(switch_id, permit))
     }
 
     /// Number of operations currently waiting their turn for a switch.
@@ -316,7 +390,7 @@ impl StatusTracker {
     /// Check if a specific switch is currently being configured
     pub async fn is_currently_configuring(&self, switch_id: &str) -> bool {
         let inner = self.inner.read().await;
-        inner.currently_configuring.contains(switch_id)
+        inner.currently_configuring.contains_key(switch_id)
     }
 
     /// Queue a pending config reload for a switch (replaces any existing pending reload)
@@ -340,7 +414,7 @@ impl StatusTracker {
     /// Check if a switch is busy (either being configured or has pending reload)
     pub async fn is_switch_busy(&self, switch_id: &str) -> bool {
         let inner = self.inner.read().await;
-        inner.currently_configuring.contains(switch_id) || inner.pending_config_reload.contains(switch_id)
+        inner.currently_configuring.contains_key(switch_id) || inner.pending_config_reload.contains(switch_id)
     }
 
     /// Update configuration metadata
@@ -506,7 +580,7 @@ impl StatusTracker {
             version: env!("CARGO_PKG_VERSION").to_string(),
             status: overall_status.to_string(),
             uptime_seconds: uptime.as_secs(),
-            currently_configuring: inner.currently_configuring.iter().cloned().collect(),
+            currently_configuring: inner.currently_configuring.keys().cloned().collect(),
             pending_config_reload: inner.pending_config_reload.iter().cloned().collect(),
             queued_operations: inner
                 .gates
@@ -717,5 +791,92 @@ mod tests {
             .acquire_configuring_queued("sw2".to_string(), std::time::Duration::from_millis(50))
             .await;
         assert!(other.is_some());
+    }
+
+    #[derive(Clone, Default)]
+    struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Logs {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Logs {
+        fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+            let logs = Self::default();
+            let writer = logs.clone();
+            let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+            (logs, tracing::subscriber::set_default(subscriber))
+        }
+
+        fn lines_with(&self, needle: &str) -> Vec<String> {
+            let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+            text.lines().filter(|l| l.contains(needle)).map(String::from).collect()
+        }
+    }
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    #[tokio::test(start_paused = true)]
+    async fn test_turn_held_too_long_warns_once_and_is_not_released() {
+        let (logs, _default) = Logs::capture();
+        let tracker = StatusTracker::new();
+        let _held = tracker.try_acquire_configuring("sw1".to_string()).await.unwrap();
+
+        tokio::time::sleep(TURN_WARN_AFTER - SECOND).await;
+        assert!(logs.lines_with("WARN").is_empty(), "too early");
+        assert!(tracker.overdue_turns().await.is_empty());
+
+        tokio::time::sleep(TURN_WARN_AFTER * 3).await;
+        assert_eq!(logs.lines_with("WARN").len(), 1, "{:?}", logs.lines_with("WARN"));
+        assert_eq!(logs.lines_with("still held")[0].matches("sw1").count(), 1);
+        assert_eq!(tracker.overdue_turns().await, vec![("sw1".to_string(), TURN_WARN_AFTER * 4 - SECOND)]);
+        assert!(tracker.is_currently_configuring("sw1").await);
+        assert!(tracker.try_acquire_configuring("sw1".to_string()).await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_long_turn_logs_its_duration_when_released_or_dropped() {
+        let (logs, _default) = Logs::capture();
+        let tracker = StatusTracker::new();
+
+        let released = tracker.try_acquire_configuring("sw1".to_string()).await.unwrap();
+        tokio::time::sleep(TURN_WARN_AFTER + SECOND * 30).await;
+        released.release().await;
+
+        let dropped = tracker.acquire_configuring_queued("sw2".to_string(), SECOND).await.unwrap();
+        tokio::time::sleep(TURN_WARN_AFTER + SECOND * 5).await;
+        drop(dropped);
+        tokio::time::sleep(SECOND).await;
+
+        let lines = logs.lines_with("released after");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("sw1") && lines[0].contains("630s"), "{lines:?}");
+        assert!(lines[1].contains("sw2") && lines[1].contains("605s"), "{lines:?}");
+        assert!(tracker.overdue_turns().await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_turn_duration_starts_when_taken_not_when_queued() {
+        let (logs, _default) = Logs::capture();
+        let tracker = StatusTracker::new();
+        let first = tracker.try_acquire_configuring("sw1".to_string()).await.unwrap();
+        let t2 = tracker.clone();
+        let waiter = tokio::spawn(async move {
+            let _second = t2.acquire_configuring_queued("sw1".to_string(), TURN_WARN_AFTER * 2).await.unwrap();
+            tokio::time::sleep(TURN_WARN_AFTER - SECOND).await;
+        });
+        tokio::time::sleep(TURN_WARN_AFTER - SECOND).await;
+        first.release().await;
+        waiter.await.unwrap();
+        tokio::time::sleep(TURN_WARN_AFTER * 2).await;
+
+        assert!(logs.lines_with("WARN").is_empty(), "{:?}", logs.lines_with("WARN"));
     }
 }

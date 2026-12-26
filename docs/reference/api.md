@@ -561,6 +561,7 @@ curl -X POST http://localhost:4002/switches/it-02876-sw1/poe-on/5
 | `switch_port_poe_admin_enabled` | `switch`, `port` | 1 if PoE is enabled on the port (the setting; SNMP only) |
 | `switch_poe_budget_watts`, `switch_poe_consumption_watts`, `switch_poe_threshold_percent` | `switch` | the unit's PoE budget, what it supplies now, and the alarm threshold (percent of budget; SNMP only) |
 | `switch_port_link_traps_total` | `switch`, `port`, `state` | link down / up traps received for the port (needs `--trap-listen`; kept across restarts when the service has a state file, otherwise counted since the start) |
+| `switch_console_turn_overdue_seconds` | `switch` | how long the console turn has been held; only present while over the switch's `settings.turn_warn_after_secs` (default 600). Also logged as a warning, once per turn and again with the total when released. Nothing is cancelled or released. Not cached port data: it is current at each scrape |
 | `switch_snmp_rewalks_total` | `switch` | extra SNMP walks needed because a result was short, since the service started (0 for a healthy agent) |
 | `switch_port_poe_class` | `switch`, `port` | IEEE class (0-4) of the detected device; meaningful only while one is detected (SNMP only) |
 | `switch_port_poe_mps_absent_total`, `..._invalid_signature_total`, `..._power_denied_total`, `..._overload_total`, `..._short_total` | `switch`, `port` | the switch's own PoE event counters since it started (SNMP only) |

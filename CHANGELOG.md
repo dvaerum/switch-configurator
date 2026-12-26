@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Warning for a stuck console turn:** when a switch's console turn is held longer than `settings.turn_warn_after_secs` (default 600), a warning is logged (again with the total duration on release) and `/metrics` has `switch_console_turn_overdue_seconds{switch}`. Nothing is cancelled or released.
+
 ### Fixed
 - **No more compiler or clippy warnings** (`switch-configurator` 0.35.2, `switch-configurator-ui` patch bump): the binary no longer compiles every module a second time (it uses the library), which had doubled most warnings. The rest are fixed: dead code removed or marked test-only, regexes compiled once instead of per loop, unused variables and imports dropped, complex types named, and two unreachable `match` arms removed in the Aruba and Cisco trap handling. No behaviour change.
 

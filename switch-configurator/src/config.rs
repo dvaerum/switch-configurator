@@ -73,6 +73,13 @@ pub struct Settings {
     /// UDP port of the switch's SNMP agent (the service's own SNMP reads).
     #[serde(default = "default_snmp_port")]
     pub snmp_port: u16,
+    /// Warn (log and `/metrics`) when this switch's console turn is held longer.
+    #[serde(default = "default_turn_warn_after")]
+    pub turn_warn_after_secs: u64,
+}
+
+fn default_turn_warn_after() -> u64 {
+    crate::status::TURN_WARN_AFTER.as_secs()
 }
 
 fn default_snmp_port() -> u16 {
@@ -97,6 +104,7 @@ impl Default for Settings {
             ssh_timeout_secs: default_timeout(),
             max_retries: default_retry(),
             snmp_port: default_snmp_port(),
+            turn_warn_after_secs: default_turn_warn_after(),
             enforce_port_config: default_false(),
         }
     }
@@ -562,12 +570,13 @@ pub struct PoeOperation {
 
 impl ConfigStore {
     pub fn new(config: AppConfig, api_port: u16) -> Self {
-        let status = crate::status::StatusTracker::new();
+        let config = Arc::new(RwLock::new(config));
+        let status = crate::status::StatusTracker::new().with_config(config.clone());
         // A 64-port reset sends ~600 events in one burst; a listener that falls behind
         // silently loses the oldest, so the buffer has to hold a whole batch.
         let (tx, _) = tokio::sync::broadcast::channel(2048);
         Self {
-            config: Arc::new(RwLock::new(config)),
+            config,
             status,
             api_port,
             events: Arc::new(tx),
@@ -2270,6 +2279,11 @@ mod tests {
     fn test_settings_default() {
         let settings = Settings::default();
         assert_eq!(settings.ssh_timeout_secs, 30);
+        assert_eq!(settings.turn_warn_after_secs, 600);
+        let parsed: Settings = serde_yaml::from_str("{}").unwrap();
+        assert_eq!(parsed.turn_warn_after_secs, 600);
+        let parsed: Settings = serde_yaml::from_str("turn_warn_after_secs: 120").unwrap();
+        assert_eq!(parsed.turn_warn_after_secs, 120);
         assert_eq!(settings.max_retries, 3);
         assert!(!settings.enforce_port_config);
     }
