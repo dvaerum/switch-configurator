@@ -391,40 +391,81 @@ async fn single_reloads_of_a_busy_switch_share_one_apply_of_the_latest_config() 
     assert!(tokio::time::timeout(Duration::from_millis(200), first.accept()).await.is_err(), "the old config was applied");
 }
 
-#[tokio::test]
-async fn a_single_reload_of_a_switch_gone_from_the_files_forgets_it_and_cancels_its_waiting_apply() {
-    let f = Fixture::new(&serial_switch("sw")).await;
-    let _held = f.hold().await;
-    f.reload_one().await;
-    assert_eq!(f.pending().await, ["sw"]);
+impl Fixture {
+    /// The switches the running configuration has, as the API shows them.
+    async fn running(&self) -> Value {
+        serde_json::to_value(&self.store.config.read().await.switches).unwrap()
+    }
 
-    f.write("");
-    let (status, response) = f.reload_one().await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{response}");
-    assert_eq!(f.configured().await, 0);
-    assert!(f.pending().await.is_empty());
-    assert!(f.store.status.get_status(0).await.switches.is_empty());
+    async fn failed_validation(&self) -> Vec<String> {
+        self.store.validation_failures.read().await.iter().map(|f| f.switch_id.clone()).collect()
+    }
 }
 
-#[tokio::test]
-async fn a_single_reload_of_a_switch_that_fails_validation_applies_nothing_until_it_is_fixed() {
+fn invalid(id: &str) -> String {
+    serial_switch(id).replace("    management_ip: 192.0.2.1\n", "")
+}
+
+/// A refused single reload changes nothing; an apply already waiting still runs.
+async fn refused_reload_leaves_the_switch_alone(files: &str, error: &str, failed: &[&str]) {
     let f = Fixture::new(&serial_switch("sw")).await;
     let held = f.hold().await;
     f.reload_one().await;
+    let before = f.running().await;
 
-    f.write(&serial_switch("sw").replace("    management_ip: 192.0.2.1\n", ""));
+    f.write(files);
     let (status, response) = f.reload_one().await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(response["error"].as_str().unwrap().contains("failed validation"), "{response}");
-    assert_eq!(f.configured().await, 0);
-    assert_eq!(f.pending().await, ["sw"], "a listed switch keeps what waits for it");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{response}");
+    assert!(response["error"].as_str().unwrap().contains(error), "{response}");
+    assert_eq!(f.running().await, before);
+    assert_eq!(f.pending().await, ["sw"]);
+    assert_eq!(f.store.status.get_status(0).await.switches.len(), 1);
+    assert_eq!(f.failed_validation().await, failed);
 
     held.release().await;
     f.settled().await;
-    assert_eq!(f.apply_count().await, 0);
+    assert_eq!(f.apply_count().await, 1);
 
     f.write(&serial_switch("sw"));
     assert_eq!(f.reload_one().await.0, StatusCode::ACCEPTED);
+    assert!(f.failed_validation().await.is_empty());
     f.settled().await;
+    // A successful reload restarts the switch's counters.
     assert_eq!(f.apply_count().await, 1);
+}
+
+#[tokio::test]
+async fn a_single_reload_of_a_switch_gone_from_the_files_changes_nothing() {
+    refused_reload_leaves_the_switch_alone("", "not found", &[]).await;
+}
+
+#[tokio::test]
+async fn a_single_reload_of_a_switch_that_fails_validation_changes_nothing_but_reports_it() {
+    refused_reload_leaves_the_switch_alone(&invalid("sw"), "failed validation", &["sw"]).await;
+}
+
+#[tokio::test]
+async fn a_single_reload_drops_the_failure_of_a_switch_that_left_the_files() {
+    let f = Fixture::new(&serial_switch("sw")).await;
+    f.write(&invalid("sw"));
+    f.reload_one().await;
+    f.write("");
+    f.reload_one().await;
+    assert!(f.failed_validation().await.is_empty());
+    assert_eq!(f.configured().await, 1);
+}
+
+#[tokio::test]
+async fn a_single_reload_leaves_the_other_switches_failures_alone() {
+    let f = Fixture::new(&serial_switch("sw")).await;
+    f.write(&(serial_switch("sw") + &invalid("other")));
+    f.reload().await;
+    f.settled().await;
+    assert_eq!(f.failed_validation().await, ["other"]);
+
+    // `other` is fixed on disk, but only `sw` is reloaded.
+    f.write(&(serial_switch("sw") + &serial_switch("other")));
+    assert_eq!(f.reload_one().await.0, StatusCode::ACCEPTED);
+    assert_eq!(f.failed_validation().await, ["other"]);
+    f.settled().await;
 }

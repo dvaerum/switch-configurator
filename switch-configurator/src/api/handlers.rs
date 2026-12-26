@@ -1038,7 +1038,9 @@ pub async fn reload_config(State(store): State<ConfigStore>) -> impl IntoRespons
 ///
 /// This does the same as POST /config/reload but only applies to one switch.
 /// It re-reads YAML files from disk, updates in-memory config, and queues an
-/// apply for the specified switch only: a busy switch is not refused.
+/// apply for the specified switch only: a busy switch is not refused. It never
+/// removes a switch: one that is gone from the files or fails validation is
+/// answered with 404 and its running configuration stays.
 ///
 /// Returns 202 Accepted immediately and processes in background.
 pub async fn reload_switch_config(
@@ -1084,20 +1086,23 @@ pub async fn reload_switch_config(
         }
     };
 
+    // Only this switch's entry: dropping another's would forget a switch that was not reloaded.
+    let failure = validation_failures.into_iter().find(|f| f.switch_id == id);
+    let failure_reason = failure.as_ref().map(|f| f.error.clone());
+    {
+        let mut failures = store.validation_failures.write().await;
+        failures.retain(|f| f.switch_id != id);
+        failures.extend(failure);
+    }
+
     // Find the specific switch in the new config
     let Some(switch_config) = new_config.switches.iter().find(|s| s.id == id).cloned() else {
-        let error = match validation_failures.iter().find(|f| f.switch_id == id) {
-            Some(failure) => format!("Switch with id '{}' failed validation: {}", id, failure.error),
+        let error = match failure_reason {
+            Some(reason) => format!("Switch with id '{}' failed validation: {}", id, reason),
             None => format!("Switch with id '{}' not found in configuration files", id),
         };
-        // As POST /config/reload does: it leaves the configuration, and unless it
-        // is merely invalid, what waits for it is cancelled.
-        store.config.write().await.switches.retain(|s| s.id != id);
-        *store.validation_failures.write().await = validation_failures;
-        store.forget_removed_switches().await;
         return (StatusCode::NOT_FOUND, Json(json!({"error": error}))).into_response();
     };
-    *store.validation_failures.write().await = validation_failures;
 
     // Update the in-memory config for just this switch
     {

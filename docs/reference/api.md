@@ -263,7 +263,7 @@ Reload configuration from YAML files on disk and apply to a **specific switch** 
 4. Returns `202 Accepted` immediately
 5. In background: applies the configuration when the switch is free (see [Per-switch operation queue](#per-switch-operation-queue)). A busy switch is not refused
 
-As with `POST /config/reload`, a switch that is gone from the files or fails validation is taken out of the in-memory config and nothing is applied to it. This also drops a switch that exists only in memory (`PUT .../desired-config`). What waits for a [removed](#removed-switches) switch is cancelled; a switch that only fails validation keeps it.
+**It never removes a switch.** One that is gone from the files or fails validation answers `404` and keeps its running config; nothing is cancelled, and an apply already waiting for it still runs, with that config. Only this switch's `validation_failures` entry (in `/api/status`) is updated from the files, so an invalid switch is then listed there and still configured with its last valid config. `POST /config/reload` and the file watcher do take it out.
 
 **When to use:**
 - After manually editing YAML files and want to apply to just one switch
