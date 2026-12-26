@@ -160,8 +160,20 @@ async fn apply_all_configurations(
     let mut success_count = 0;
     let mut failure_count = 0;
 
+    // Taken up front: the switches after the one being applied are waiting too.
+    let mut tickets = Vec::with_capacity(config.switches.len());
     for switch_config in &config.switches {
+        tickets.push(status.queue_ticket(&switch_config.id).await);
+    }
+
+    for (switch_config, ticket) in config.switches.iter().zip(&tickets) {
         let switch_id = &switch_config.id;
+
+        if ticket.is_cancelled() {
+            warn!("Switch '{}' not configured: {}", switch_id, crate::status::QueueError::Removed);
+            failure_count += 1;
+            continue;
+        }
 
         // Atomically check-and-mark busy (closes the check-then-act race
         // this used to have against a concurrent API request for the same
@@ -413,5 +425,38 @@ switches:
         assert!(pruned.is_ok(), "the removed switch kept its cache entries");
         assert!(store.mac_table_cache.read().await.contains_key("kept-sw"));
         assert!(store.port_status_cache.read().await.contains_key("kept-sw"));
+    }
+
+    #[tokio::test]
+    async fn a_switch_removed_while_the_one_before_it_is_applied_is_not_configured() {
+        // Accepts the first switch's SSH connection and never speaks, so its apply stays in progress.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let switch = |id: &str| {
+            ONLY_KEPT.replace("switches:\n", "").replace("kept-sw", id).replace("192.0.2.1", "127.0.0.1").replace(
+                "      connection_type: serial\n      username: admin\n      serial_device: /dev/nonexistent-watcher-test\n      baud_rate: 9600\n",
+                &format!("      username: admin\n      password: example\n      port: {port}\n"),
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.yaml");
+        std::fs::write(&file, format!("switches:{}{}", switch("first-sw"), switch("gone-sw"))).unwrap();
+        let (config, _) = AppConfig::load(&file).unwrap();
+        let store = ConfigStore::new(config.clone(), 0);
+        let (applying, applied_to) = (config.clone(), store.clone());
+        let apply = tokio::spawn(async move {
+            apply_all_configurations(&applying, &applied_to.status, &applied_to.session_pool).await
+        });
+        let (connection, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept()).await.unwrap().unwrap();
+
+        store.config.write().await.switches.retain(|s| s.id != "gone-sw");
+        store.forget_removed_switches().await;
+        store.status.initialize_switches(&config.switches).await;
+        drop((connection, listener));
+        tokio::time::timeout(Duration::from_secs(60), apply).await.unwrap().unwrap().unwrap();
+
+        let status = store.status.get_status(0).await;
+        let gone = status.switches.iter().find(|s| s.id == "gone-sw").unwrap();
+        assert_eq!(gone.apply_count, 0, "{:?}", gone.last_result);
     }
 }

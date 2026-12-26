@@ -1,3 +1,4 @@
+use crate::status::{QueueError, QueueTicket};
 use crate::config::{validate_switch_config, AppConfig, ConfigStore, SseEvent};
 use tokio_stream::StreamExt;
 use crate::models::{
@@ -192,14 +193,8 @@ pub async fn apply_config(
     State(store): State<ConfigStore>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let config = store.config.read().await;
-
-    let switch_config = match config
-        .switches
-        .iter()
-        .find(|s| s.id == id)
-    {
-        Some(cfg) => cfg.clone(),
+    let (switch_config, ticket) = match store.find_for_queue(&id).await {
+        Some(found) => found,
         None => {
             // Record error
             store.status.record_error(
@@ -217,8 +212,6 @@ pub async fn apply_config(
         }
     };
 
-    drop(config);
-
     // Spawn background task and return immediately
     let store_clone = store.clone();
     let id_clone = id.clone();
@@ -227,11 +220,16 @@ pub async fn apply_config(
     tokio::spawn(async move {
         // Queued rather than rejected: an apply that arrives while the switch
         // is busy runs when its turn comes (see StatusTracker::acquire_configuring_queued).
-        let Some(guard) = store_clone.status.acquire_configuring_queued(id_clone.clone(), QUEUE_MAX_WAIT_ASYNC).await else {
-            let msg = format!("Gave up after waiting {}s for the switch's turn", QUEUE_MAX_WAIT_ASYNC.as_secs());
-            error!("Apply not run for switch '{}': {}", id_clone, msg);
-            store_clone.status.record_apply_failure(&id_clone, &msg).await;
-            return;
+        let guard = match store_clone.status.acquire_with_ticket(&ticket, QUEUE_MAX_WAIT_ASYNC).await {
+            Ok(guard) => guard,
+            Err(e) => {
+                let msg = e.to_string();
+                error!("Apply not run for switch '{}': {}", id_clone, msg);
+                store_clone.status.record_apply_failure(&id_clone, &msg).await;
+                // A removed switch has no status entry left to carry the failure.
+                store_clone.status.record_error("ApplyNotRun".to_string(), msg, Some(id_clone), "apply_config".to_string()).await;
+                return;
+            }
         };
         match apply_config_impl(store_clone, id_clone.clone(), switch_config_clone, guard).await {
             Ok(results) => {
@@ -1627,10 +1625,9 @@ async fn poe_op_guard(
     store: &ConfigStore,
     id: &str,
     port_id: &str,
-) -> Result<SwitchConfig, axum::response::Response> {
-    let config = store.config.read().await;
-    let switch_config = match config.switches.iter().find(|s| s.id == id) {
-        Some(cfg) => cfg.clone(),
+) -> Result<(SwitchConfig, QueueTicket), axum::response::Response> {
+    let (switch_config, ticket) = match store.find_for_queue(id).await {
+        Some(found) => found,
         None => {
             return Err((
                 StatusCode::NOT_FOUND,
@@ -1639,7 +1636,6 @@ async fn poe_op_guard(
                 .into_response());
         }
     };
-    drop(config);
 
     let model = switch_config.model();
 
@@ -1667,7 +1663,7 @@ async fn poe_op_guard(
             .into_response());
     }
 
-    Ok(switch_config)
+    Ok((switch_config, ticket))
 }
 
 /// Get the vendor-specific PoE enable/disable command sets for a port.
@@ -1717,7 +1713,7 @@ async fn poe_set(
     port_id: String,
     turn_on: bool,
 ) -> impl IntoResponse {
-    let switch_config = match poe_op_guard(&store, &id, &port_id).await {
+    let (switch_config, ticket) = match poe_op_guard(&store, &id, &port_id).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1732,10 +1728,10 @@ async fn poe_set(
         // Taken here, not in the handler, so the request returns 202 at once
         // and this operation waits in the switch's queue. Held (and
         // Drop-released) for the task's whole lifetime.
-        let _guard = match store_bg.status.acquire_configuring_queued(id_bg.clone(), QUEUE_MAX_WAIT_ASYNC).await {
-            Some(guard) => guard,
-            None => {
-                let msg = format!("Gave up after waiting {}s for the switch's turn", QUEUE_MAX_WAIT_ASYNC.as_secs());
+        let _guard = match store_bg.status.acquire_with_ticket(&ticket, QUEUE_MAX_WAIT_ASYNC).await {
+            Ok(guard) => guard,
+            Err(e) => {
+                let msg = e.to_string();
                 store_bg.emit_event(SseEvent::PoeSet {
                     switch_id: id_bg.clone(),
                     port_id: port_bg.clone(),
@@ -1986,7 +1982,16 @@ pub(crate) const QUEUE_MAX_WAIT_ASYNC: std::time::Duration = std::time::Duration
 
 /// 503 for a request that waited `waited` in the switch's queue and never got
 /// its turn — retrying later is the right response, unlike a plain 409.
-pub(crate) fn queue_timeout_response(id: &str, waited: std::time::Duration) -> axum::response::Response {
+pub(crate) fn queue_error_response(id: &str, error: QueueError) -> axum::response::Response {
+    match error {
+        QueueError::TimedOut(waited) => queue_timeout_response(id, waited),
+        QueueError::Removed => {
+            (StatusCode::NOT_FOUND, Json(json!({"error": error.to_string(), "switch_id": id}))).into_response()
+        }
+    }
+}
+
+fn queue_timeout_response(id: &str, waited: std::time::Duration) -> axum::response::Response {
     let mut resp = (
         StatusCode::SERVICE_UNAVAILABLE,
         Json(json!({
@@ -2442,9 +2447,8 @@ pub async fn get_mac_table(
     Query(query): Query<MacTableQuery>,
     if_none_match: Option<TypedHeader<IfNoneMatch>>,
 ) -> impl IntoResponse {
-    let config = store.config.read().await;
-    let switch_config = match config.switches.iter().find(|s| s.id == id) {
-        Some(cfg) => cfg.clone(),
+    let (switch_config, ticket) = match store.find_for_queue(&id).await {
+        Some(found) => found,
         None => {
             return (
                 StatusCode::NOT_FOUND,
@@ -2453,7 +2457,6 @@ pub async fn get_mac_table(
                 .into_response();
         }
     };
-    drop(config);
 
     if !matches!(
         switch_config.model().vendor(),
@@ -2496,9 +2499,9 @@ pub async fn get_mac_table(
         }
     }
 
-    let guard = match store.status.acquire_configuring_queued(id.clone(), QUEUE_MAX_WAIT_SYNC).await {
-        Some(guard) => guard,
-        None => return queue_timeout_response(&id, QUEUE_MAX_WAIT_SYNC),
+    let guard = match store.status.acquire_with_ticket(&ticket, QUEUE_MAX_WAIT_SYNC).await {
+        Ok(guard) => guard,
+        Err(e) => return queue_error_response(&id, e),
     };
 
     // Whoever held the switch ahead of us (the refresher, or another
@@ -2579,9 +2582,8 @@ pub async fn get_port_status(
     Query(query): Query<PortStatusQuery>,
     if_none_match: Option<TypedHeader<IfNoneMatch>>,
 ) -> impl IntoResponse {
-    let config = store.config.read().await;
-    let switch_config = match config.switches.iter().find(|s| s.id == id) {
-        Some(cfg) => cfg.clone(),
+    let (switch_config, ticket) = match store.find_for_queue(&id).await {
+        Some(found) => found,
         None => {
             return (
                 StatusCode::NOT_FOUND,
@@ -2590,7 +2592,6 @@ pub async fn get_port_status(
                 .into_response();
         }
     };
-    drop(config);
 
     if switch_config.model().vendor() != Vendor::Fortiswitch {
         return (
@@ -2652,9 +2653,9 @@ pub async fn get_port_status(
         }
     }
 
-    let guard = match store.status.acquire_configuring_queued(id.clone(), QUEUE_MAX_WAIT_SYNC).await {
-        Some(guard) => guard,
-        None => return queue_timeout_response(&id, QUEUE_MAX_WAIT_SYNC),
+    let guard = match store.status.acquire_with_ticket(&ticket, QUEUE_MAX_WAIT_SYNC).await {
+        Ok(guard) => guard,
+        Err(e) => return queue_error_response(&id, e),
     };
 
     // Whoever held the switch ahead of us (the refresher, or another caller)
@@ -2838,7 +2839,7 @@ pub async fn poe_reset(
     State(store): State<ConfigStore>,
     Path((id, port_id)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let switch_config = match poe_op_guard(&store, &id, &port_id).await {
+    let (switch_config, ticket) = match poe_op_guard(&store, &id, &port_id).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -2855,10 +2856,10 @@ pub async fn poe_reset(
         // Taken here, not in the handler, so the request returns 202 at once
         // and this operation waits in the switch's queue. Held (and
         // Drop-released) for the task's whole lifetime.
-        let _guard = match store_bg.status.acquire_configuring_queued(id_bg.clone(), QUEUE_MAX_WAIT_ASYNC).await {
-            Some(guard) => guard,
-            None => {
-                let msg = format!("Gave up after waiting {}s for the switch's turn", QUEUE_MAX_WAIT_ASYNC.as_secs());
+        let _guard = match store_bg.status.acquire_with_ticket(&ticket, QUEUE_MAX_WAIT_ASYNC).await {
+            Ok(guard) => guard,
+            Err(e) => {
+                let msg = e.to_string();
                 store_bg.emit_event(SseEvent::PoeReset {
                     switch_id: id_bg.clone(),
                     port_id: port_bg.clone(),

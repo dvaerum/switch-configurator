@@ -10,19 +10,13 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
 
-use super::handlers::{queue_timeout_response, QUEUE_MAX_WAIT_SYNC};
+use super::handlers::{queue_error_response, QUEUE_MAX_WAIT_SYNC};
 use crate::config::ConfigStore;
 use crate::models::{PoePortPower, Vendor};
 
 pub async fn get_poe_power(State(store): State<ConfigStore>, Path(id): Path<String>) -> Response {
-    let switch_config = {
-        let config = store.config.read().await;
-        match config.switches.iter().find(|s| s.id == id) {
-            Some(cfg) => cfg.clone(),
-            None => {
-                return (StatusCode::NOT_FOUND, Json(json!({"error": format!("Switch '{}' not found", id)}))).into_response();
-            }
-        }
+    let Some((switch_config, ticket)) = store.find_for_queue(&id).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": format!("Switch '{}' not found", id)}))).into_response();
     };
     let model = switch_config.model();
     let (command, parse): (&str, fn(&str) -> Vec<PoePortPower>) = match (model.supports_poe(), model.vendor()) {
@@ -38,9 +32,9 @@ pub async fn get_poe_power(State(store): State<ConfigStore>, Path(id): Path<Stri
         }
     };
 
-    let guard = match store.status.acquire_configuring_queued(id.clone(), QUEUE_MAX_WAIT_SYNC).await {
-        Some(guard) => guard,
-        None => return queue_timeout_response(&id, QUEUE_MAX_WAIT_SYNC),
+    let guard = match store.status.acquire_with_ticket(&ticket, QUEUE_MAX_WAIT_SYNC).await {
+        Ok(guard) => guard,
+        Err(e) => return queue_error_response(&id, e),
     };
     let listing = match store.session_pool.checkout(&switch_config).await {
         Err(e) => Err(format!("Connection failed: {}", e)),

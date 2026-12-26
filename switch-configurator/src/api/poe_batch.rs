@@ -19,6 +19,7 @@ use serde_json::json;
 use tracing::{error, info, warn};
 
 use super::handlers::{poe_commands_for, QUEUE_MAX_WAIT_ASYNC};
+use crate::status::QueueTicket;
 use crate::config::{ConfigStore, PoeBatchFailure, SseEvent};
 use crate::models::{SwitchConfig, Vendor};
 use crate::vendors::traits::COMMAND_REFUSED;
@@ -131,15 +132,8 @@ pub async fn poe_batch(
         Ok(ports) => ports,
         Err(message) => return bad_request(message),
     };
-    let switch_config = {
-        let config = store.config.read().await;
-        match config.switches.iter().find(|s| s.id == id) {
-            Some(cfg) => cfg.clone(),
-            None => {
-                return (StatusCode::NOT_FOUND, Json(json!({"error": format!("Switch '{}' not found", id)})))
-                    .into_response();
-            }
-        }
+    let Some((switch_config, ticket)) = store.find_for_queue(&id).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": format!("Switch '{}' not found", id)}))).into_response();
     };
     let model = switch_config.model();
     if !model.supports_poe() {
@@ -155,7 +149,7 @@ pub async fn poe_batch(
 
     let (store_bg, id_bg, ports_bg) = (store.clone(), id.clone(), ports.clone());
     tokio::spawn(async move {
-        let outcomes = run_in_chunks(&store_bg, &id_bg, &switch_config, action, &ports_bg).await;
+        let outcomes = run_queued_chunks(&store_bg, &ticket, &id_bg, &switch_config, action, &ports_bg).await;
         info!("PoE {} batch on '{}' finished: {} ports", action.name(), id_bg, outcomes.len());
     });
 
@@ -251,23 +245,34 @@ pub async fn run_in_chunks(
     action: PoeAction,
     ports: &[String],
 ) -> Vec<PortOutcome> {
+    let ticket = store.status.queue_ticket(id).await;
+    run_queued_chunks(store, &ticket, id, switch_config, action, ports).await
+}
+
+/// `run_in_chunks` with the ticket the request was accepted with, so that a
+/// removal also fails the chunks that have not had their turn yet.
+async fn run_queued_chunks(
+    store: &ConfigStore,
+    ticket: &QueueTicket,
+    id: &str,
+    switch_config: &SwitchConfig,
+    action: PoeAction,
+    ports: &[String],
+) -> Vec<PortOutcome> {
     let mut outcomes: Vec<PortOutcome> = Vec::with_capacity(ports.len());
     for chunk in ports.chunks(CHUNK_PORTS) {
         // Taken here, not in the handler, so the request returned 202 at once
         // and each chunk waits in the switch's queue like any other operation.
-        let part = match store.status.acquire_configuring_queued(id.to_string(), QUEUE_MAX_WAIT_ASYNC).await {
-            Some(guard) => {
+        let part = match store.status.acquire_with_ticket(ticket, QUEUE_MAX_WAIT_ASYNC).await {
+            Ok(guard) => {
                 let part = run_chunk(store, id, switch_config, action, chunk).await;
                 guard.release().await;
                 part
             }
-            None => {
-                let message = format!("Gave up after waiting {}s for the switch's turn", QUEUE_MAX_WAIT_ASYNC.as_secs());
-                chunk
-                    .iter()
-                    .map(|p| PortOutcome { port: p.clone(), status: "failed".into(), detail: Some(message.clone()) })
-                    .collect()
-            }
+            Err(e) => chunk
+                .iter()
+                .map(|p| PortOutcome { port: p.clone(), status: "failed".into(), detail: Some(e.to_string()) })
+                .collect(),
         };
         emit_terminal(store, id, action, &part).await;
         outcomes.extend(part);

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
+use tokio::sync::{watch, OwnedSemaphorePermit, RwLock, Semaphore};
 
 /// Maximum number of errors to track
 const MAX_ERRORS: usize = 50;
@@ -85,6 +85,8 @@ struct StatusTrackerInner {
 struct SwitchGate {
     turn: Arc<Semaphore>,
     waiting: Arc<AtomicUsize>,
+    /// Signalled when the switch is removed from the configuration.
+    removed: Arc<watch::Sender<()>>,
 }
 
 impl SwitchGate {
@@ -92,6 +94,7 @@ impl SwitchGate {
         Self {
             turn: Arc::new(Semaphore::new(1)),
             waiting: Arc::new(AtomicUsize::new(0)),
+            removed: Arc::new(watch::Sender::new(())),
         }
     }
 }
@@ -112,6 +115,28 @@ impl Drop for WaitingToken {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// A request's place in line, taken when the request is accepted: removing the
+/// switch after that cancels it, also if the switch is added again.
+pub struct QueueTicket {
+    switch_id: String,
+    removed: watch::Receiver<()>,
+}
+
+impl QueueTicket {
+    pub fn is_cancelled(&self) -> bool {
+        self.removed.has_changed().unwrap_or(true)
+    }
+}
+
+/// Why a queued operation did not get its turn.
+#[derive(Debug, thiserror::Error)]
+pub enum QueueError {
+    #[error("Gave up after waiting {}s for the switch's turn", .0.as_secs())]
+    TimedOut(Duration),
+    #[error("switch removed from config")]
+    Removed,
 }
 
 /// Metadata about the loaded configuration
@@ -307,6 +332,31 @@ impl StatusTracker {
         })
     }
 
+    pub async fn queue_ticket(&self, switch_id: &str) -> QueueTicket {
+        let mut inner = self.inner.write().await;
+        let gate = inner.gates.entry(switch_id.to_string()).or_insert_with(SwitchGate::new);
+        QueueTicket { switch_id: switch_id.to_string(), removed: gate.removed.subscribe() }
+    }
+
+    /// `acquire_configuring_queued` that ends as soon as the switch is removed.
+    pub async fn acquire_with_ticket(&self, ticket: &QueueTicket, max_wait: Duration) -> Result<ConfiguringGuard, QueueError> {
+        let mut removed = ticket.removed.clone();
+        let guard = tokio::select! {
+            biased;
+            _ = removed.changed() => return Err(QueueError::Removed),
+            guard = self.acquire_configuring_queued(ticket.switch_id.clone(), max_wait) => guard,
+        };
+        // Removal can coincide with the turn becoming free.
+        match guard {
+            Some(guard) if ticket.is_cancelled() => {
+                guard.release().await;
+                Err(QueueError::Removed)
+            }
+            Some(guard) => Ok(guard),
+            None => Err(QueueError::TimedOut(max_wait)),
+        }
+    }
+
     /// Number of operations currently waiting their turn for a switch.
     pub async fn queued_count(&self, switch_id: &str) -> usize {
         let inner = self.inner.read().await;
@@ -384,13 +434,22 @@ impl StatusTracker {
         }
     }
 
-    /// Drops the status entry of switches not in `listed`, and the queued
-    /// reload of switches not in `configured`. Turns and busy flags stay: they
-    /// belong to operations still running.
-    pub async fn retain_switches(&self, listed: &HashSet<String>, configured: &HashSet<String>) {
+    /// Forgets switches not in `listed`: their status entry goes and whatever
+    /// waits for their turn is cancelled. Turns and busy flags stay: they belong
+    /// to operations still running.
+    pub async fn retain_switches(&self, listed: &HashSet<String>) {
         let mut inner = self.inner.write().await;
         inner.switch_status.retain(|id, _| listed.contains(id));
-        inner.pending_config_reload.retain(|id| configured.contains(id));
+        for (_, gate) in inner.gates.iter().filter(|(id, _)| !listed.contains(*id)) {
+            gate.removed.send_replace(());
+        }
+        inner.pending_config_reload.retain(|id| {
+            let keep = listed.contains(id);
+            if !keep {
+                tracing::warn!("Switch '{}': queued config reload cancelled: {}", id, QueueError::Removed);
+            }
+            keep
+        });
     }
 
     /// Record a successful configuration application

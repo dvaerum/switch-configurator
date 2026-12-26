@@ -596,9 +596,10 @@ impl ConfigStore {
     }
 
     /// Call after `config` changed. A switch that is not configured loses what
-    /// can be read from it again (caches, kept console session, queued reload);
-    /// one that is not listed at all also loses its status entry and PoE
-    /// operations. A listed switch that only fails validation keeps those two.
+    /// can be read from it again (caches, kept console session). One that is not
+    /// listed at all is removed: it also loses its status entry and PoE
+    /// operations, and whatever waits for its turn is cancelled. A listed switch
+    /// that only fails validation keeps those.
     /// `link_traps` is history and is never dropped (`/metrics` hides it).
     pub async fn forget_removed_switches(&self) {
         let _one_at_a_time = self.forget_lock.lock().await;
@@ -617,7 +618,7 @@ impl ConfigStore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .retain(|(id, _), _| listed.contains(id));
-        self.status.retain_switches(&listed, &configured).await;
+        self.status.retain_switches(&listed).await;
         self.session_pool.retain(configured).await;
     }
 
@@ -629,6 +630,15 @@ impl ConfigStore {
     fn is_listed(&self, switch_id: &str) -> bool {
         let set = self.switch_set.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         set.as_ref().is_none_or(|set| set.listed.contains(switch_id))
+    }
+
+    /// The switch and its ticket for the queue, taken together so that a
+    /// removal right after cannot be missed.
+    pub async fn find_for_queue(&self, switch_id: &str) -> Option<(SwitchConfig, crate::status::QueueTicket)> {
+        let config = self.config.read().await;
+        let switch = config.switches.iter().find(|s| s.id == switch_id)?.clone();
+        let ticket = self.status.queue_ticket(switch_id).await;
+        Some((switch, ticket))
     }
 
     pub async fn cache_mac_table(&self, switch_id: &str, table: CachedMacTable) {

@@ -244,7 +244,7 @@ A switch handles one console session at a time (~10-14s each over serial). Opera
 | `mac-table` (cache miss), `port-status` | request waits | 90s, then `503` + `Retry-After` |
 | Background mac-table refresher | skipped for that cycle | — |
 
-`GET /api/status` lists switches with waiting operations in `queued_operations` (`{"switch-01": 2}`). A queued `mac-table` request re-checks the cache once it gets its turn, so requests that piled up behind a refresh are served from it without extra console sessions. `reload` (single or all) and the file watcher keep their previous "skip/queue-one" behaviour.
+`GET /api/status` lists switches with waiting operations in `queued_operations` (`{"switch-01": 2}`). A queued `mac-table` request re-checks the cache once it gets its turn, so requests that piled up behind a refresh are served from it without extra console sessions. `reload` (single or all) and the file watcher keep their previous "skip/queue-one" behaviour. Removing a switch [cancels its queue](#removed-switches).
 
 **Session reuse (FortiSwitch):** the console session stays open between queued operations (one login for a burst) and is closed after 30s idle, so a lookup that arrives right behind another costs ~2s instead of ~12s. A stale or failed session is replaced automatically.
 
@@ -1141,9 +1141,10 @@ curl -X DELETE http://localhost:4002/switches/old-switch-01/desired-config
 
 What the service remembers about a switch that a `DELETE`, `POST /config/reload` or the file watcher takes out of the configuration:
 
-- **Dropped:** cached mac-table, port status and PoE unit totals, the kept console session (one in use is closed when its operation ends), a queued file-watcher reload, the `/api/status` entry and the PoE `last_operation`s. An operation still running writes none of it back. It stays in `currently_configuring` until it ends.
+- **Dropped:** cached mac-table, port status and PoE unit totals, the kept console session (one in use is closed when its operation ends), the `/api/status` entry and the PoE `last_operation`s. An operation still running writes none of it back. It finishes, and stays in `currently_configuring` until then.
+- **Cancelled:** everything still waiting for the switch's turn fails at once with `switch removed from config`, and stays failed if the switch is added again. `mac-table`, `port-status`, `poe` and `poe-power` requests answer `404`; `poe-on` / `poe-off` / `poe-reset` send a `failed` event; a PoE batch reports the ports of its not-yet-started chunks as failed; an accepted apply is listed in `recent_errors`; a file-watcher apply or queued reload is logged.
 - **Kept:** the [link-trap counts](#snmp-traps-link-changes), also in the state file. `/metrics` leaves them out until the switch is configured again, then they continue.
-- **Listed but failing validation** (see `validation_failures` in `/api/status`): the status entry and `last_operation`s are kept too; the rest is dropped as above.
+- **Listed but failing validation** (see `validation_failures` in `/api/status`) is not removed: nothing waiting is cancelled, and the status entry and `last_operation`s are kept too. The rest is dropped as above.
 
 ---
 
