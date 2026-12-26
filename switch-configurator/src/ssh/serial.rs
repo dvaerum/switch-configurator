@@ -1,15 +1,13 @@
 use anyhow::{Context, Result};
 use std::io::{self, Write as StdWrite};
 use std::time::Duration;
+use crate::ssh::IO_TIMEOUT;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_serial::SerialPortBuilderExt;
 use tracing::{debug, info, trace, warn};
 
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
-
-/// Bound on one write, and on waiting for the line to go quiet.
-const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `write_all` with a bound. There is deliberately no `flush`: on a tty it is
 /// `tcdrain`, a blocking syscall that no tokio timeout can interrupt, so a

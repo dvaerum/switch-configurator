@@ -3,6 +3,8 @@ pub mod connection;
 pub mod serial;
 #[cfg(test)]
 pub(crate) mod fake_console;
+#[cfg(test)]
+pub(crate) mod fake_server;
 pub mod jump_host;
 pub mod jump_host_parser;
 pub mod jump_chain;
@@ -15,6 +17,26 @@ pub use connection::ConnectionClient;
 pub use serial::SerialClient;
 
 use std::borrow::Cow;
+
+/// Bound on one send or disconnect, and on a console going quiet.
+pub(crate) const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One SSH await with a bound, failing with an error that says what on which
+/// host was being done.
+pub(crate) async fn bounded<T, E>(
+    limit: std::time::Duration,
+    what: &str,
+    op: impl std::future::Future<Output = Result<T, E>>,
+) -> anyhow::Result<T>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    use anyhow::Context;
+    tokio::time::timeout(limit, op)
+        .await
+        .map_err(|_| anyhow::anyhow!("{} timed out after {:?}", what, limit))?
+        .with_context(|| format!("{} failed", what))
+}
 
 /// Expand tilde (~) in paths to the user's home directory.
 ///

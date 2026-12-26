@@ -34,11 +34,11 @@ impl ConnectionClient {
         }
     }
 
-    /// A serial write, drain or prompt wait gave up on this session, so it
-    /// must not be kept for reuse.
+    /// A write, drain or prompt wait gave up on this session, so it must not
+    /// be kept for reuse.
     pub fn timed_out(&self) -> bool {
         match self {
-            Self::Ssh(_) => false,
+            Self::Ssh(client) => client.timed_out(),
             Self::Serial(client) => client.timed_out(),
         }
     }

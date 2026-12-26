@@ -25,6 +25,24 @@ pub struct SshClient {
     connect_timeout: Duration,
     /// Masks SNMP secrets in command/wire logs (see `crate::redact`).
     redactor: crate::redact::CommandRedactor,
+    /// Bound on one send and on the disconnect.
+    write_timeout: Duration,
+    timed_out: bool,
+    /// The connection's socket, kept to cut a session russh can no longer
+    /// close because its writer is blocked.
+    socket: Option<std::net::TcpStream>,
+}
+
+/// `channel.data` waits for the switch's window and for russh's writer, both
+/// without limit.
+async fn send_bounded(
+    channel: &russh::Channel<russh::client::Msg>,
+    bytes: &[u8],
+    limit: Duration,
+    host: &str,
+    port: u16,
+) -> Result<()> {
+    super::bounded(limit, &format!("SSH write to {}:{}", host, port), channel.data(bytes)).await
 }
 
 struct Handler;
@@ -54,6 +72,9 @@ impl SshClient {
             jump_chain: None,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             redactor: crate::redact::CommandRedactor::new(),
+            write_timeout: super::IO_TIMEOUT,
+            timed_out: false,
+            socket: None,
         }
     }
 
@@ -61,6 +82,16 @@ impl SshClient {
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_write_timeout(&mut self, timeout: Duration) {
+        self.write_timeout = timeout;
+    }
+
+    /// A send or prompt wait gave up: the session's state is unknown.
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
     }
 
     /// Enable debug mode (prompts before each command)
@@ -96,9 +127,7 @@ impl SshClient {
         ]);
         let handler = Handler;
 
-        let mut session = russh::client::connect(Arc::new(config), (&self.host[..], self.port), handler)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to establish SSH connection to {}:{}: {}", self.host, self.port, e))?;
+        let mut session = self.open_transport(config, handler).await?;
 
         let auth_res = session
             .authenticate_password(username, password)
@@ -144,9 +173,7 @@ impl SshClient {
         let key_pair = russh_keys::load_secret_key(expanded_path.as_ref(), None)
             .context("Failed to load SSH key")?;
 
-        let mut session = russh::client::connect(Arc::new(config), (&self.host[..], self.port), handler)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to establish SSH connection to {}:{}: {}", self.host, self.port, e))?;
+        let mut session = self.open_transport(config, handler).await?;
 
         let auth_res = session
             .authenticate_publickey(username, Arc::new(key_pair))
@@ -164,6 +191,23 @@ impl SshClient {
         self.open_shell().await?;
 
         Ok(())
+    }
+
+    /// `russh::client::connect`, keeping a second handle on the socket.
+    async fn open_transport(
+        &mut self,
+        config: russh::client::Config,
+        handler: Handler,
+    ) -> Result<russh::client::Handle<Handler>> {
+        let failed = format!("Failed to establish SSH connection to {}:{}", self.host, self.port);
+        let stream = tokio::net::TcpStream::connect((&self.host[..], self.port))
+            .await
+            .context(failed.clone())?
+            .into_std()?;
+        self.socket = Some(stream.try_clone()?);
+        russh::client::connect_stream(Arc::new(config), tokio::net::TcpStream::from_std(stream)?, handler)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}: {}", failed, e))
     }
 
     /// Open interactive shell with PTY (required for switches like Aruba that don't support exec mode)
@@ -231,7 +275,7 @@ impl SshClient {
     /// After detecting what looks like a prompt, waits briefly to confirm
     /// no more data is coming (which would indicate the match was inside
     /// command output, not the actual prompt).
-    async fn wait_for_prompt(&mut self, timeout_secs: u64) -> Result<String> {
+    pub(crate) async fn wait_for_prompt(&mut self, timeout_secs: u64) -> Result<String> {
         let channel = self
             .shell_channel
             .as_mut()
@@ -267,7 +311,8 @@ impl SshClient {
                     output.len(),
                     &clean[clean.len().saturating_sub(200)..]
                 );
-                anyhow::bail!("Timeout waiting for prompt");
+                self.timed_out = true;
+                anyhow::bail!("Timeout waiting for prompt from {}:{}", self.host, self.port);
             }
 
             // Check if a previously detected prompt has been confirmed
@@ -300,7 +345,10 @@ impl SshClient {
                             // Handle special prompts that need immediate action
                             if press_key_regex.is_match(&clean) {
                                 debug!("Detected 'Press any key to continue' prompt, sending ENTER");
-                                channel.data(&b"\r"[..]).await?;
+                                if let Err(e) = send_bounded(channel, b"\r", self.write_timeout, &self.host, self.port).await {
+                                    self.timed_out = true;
+                                    return Err(e);
+                                }
                                 output.clear();
                                 last_data_time = tokio::time::Instant::now();
                                 prompt_detected_at = None;
@@ -309,7 +357,10 @@ impl SshClient {
 
                             if more_regex.is_match(&clean) {
                                 debug!("Detected '-- MORE --' paging prompt, sending SPACE");
-                                channel.data(&b" "[..]).await?;
+                                if let Err(e) = send_bounded(channel, b" ", self.write_timeout, &self.host, self.port).await {
+                                    self.timed_out = true;
+                                    return Err(e);
+                                }
                                 // Remove the answered pager prompt so the stale
                                 // marker can't re-match forever (page content kept).
                                 crate::ssh::strip_pager_prompt(&mut output);
@@ -470,8 +521,10 @@ impl SshClient {
 
         // Send command with newline
         let cmd_with_newline = format!("{}\r", command);
-        channel.data(cmd_with_newline.as_bytes()).await
-            .context("Failed to send command")?;
+        if let Err(e) = send_bounded(channel, cmd_with_newline.as_bytes(), self.write_timeout, &self.host, self.port).await {
+            self.timed_out = true;
+            return Err(e);
+        }
 
         // Wait for prompt and get output
         let timeout = if is_readonly || is_session_setting { 60 } else { 120 };
@@ -532,10 +585,25 @@ impl SshClient {
     /// Connect with credentials (auto-detects jump host usage)
     pub async fn connect_with_credentials(&mut self, creds: &Credentials) -> Result<()> {
         let limit = self.connect_timeout;
-        let target = format!("{}:{}", self.host, self.port);
-        tokio::time::timeout(limit, self.connect_with_credentials_unbounded(creds))
+        let (host, port) = (self.host.clone(), self.port);
+        let result = tokio::time::timeout(limit, self.connect_with_credentials_unbounded(creds))
             .await
-            .map_err(|_| anyhow::anyhow!("SSH connection to {} timed out after {}s", target, limit.as_secs()))?
+            .map_err(|_| anyhow::anyhow!("SSH connection to {}:{} timed out after {}s", host, port, limit.as_secs()))
+            .and_then(|connected| connected);
+        match &result {
+            Ok(()) => self.timed_out = false,
+            Err(_) => {
+                // A timeout cancels midway: drop the half-open session, and
+                // undo the jump chain's rewrite of the address so that a retry
+                // dials the switch again.
+                self.session = None;
+                self.shell_channel = None;
+                self.socket = None;
+                self.host = host;
+                self.port = port;
+            }
+        }
+        result
     }
 
     async fn connect_with_credentials_unbounded(&mut self, creds: &Credentials) -> Result<()> {
@@ -706,13 +774,29 @@ impl SshClient {
 
     /// Disconnect from the switch (including jump host chain)
     pub async fn disconnect(&mut self) -> Result<()> {
+        let mut target = Ok(());
         // Disconnect target
         if let Some(session) = self.session.take() {
-            session
-                .disconnect(russh::Disconnect::ByApplication, "", "")
-                .await
-                .context("Failed to disconnect from target")?;
-            debug!("Target SSH connection closed");
+            self.shell_channel = None;
+            target = super::bounded(
+                self.write_timeout,
+                &format!("SSH disconnect from {}:{}", self.host, self.port),
+                session.disconnect(russh::Disconnect::ByApplication, "", ""),
+            )
+            .await;
+            match &target {
+                Ok(()) => debug!("Target SSH connection closed"),
+                Err(e) => warn!("{:#}", e),
+            }
+        }
+        if let Some(socket) = self.socket.take() {
+            // The disconnect is only queued; after a timeout russh may never
+            // get to it.
+            if self.timed_out || target.is_err() {
+                if let Err(e) = socket.shutdown(std::net::Shutdown::Both) {
+                    debug!("Could not shut down the socket to {}:{}: {}", self.host, self.port, e);
+                }
+            }
         }
 
         // Disconnect jump chain
@@ -721,7 +805,7 @@ impl SshClient {
                 .context("Failed to disconnect jump host chain")?;
         }
 
-        Ok(())
+        target
     }
 }
 
@@ -1017,5 +1101,144 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
         assert!(err.contains("timed out"), "unexpected error: {err}");
         drop(listener);
+    }
+
+    // ---- every SSH I/O await is bounded ----
+
+    use crate::ssh::fake_server::{relay, FakeServer, Script};
+    use std::sync::atomic::Ordering;
+
+    fn creds(port: u16) -> Credentials {
+        Credentials {
+            username: "admin".to_string(),
+            password: Some("password".to_string()),
+            connection_type: ConnectionType::Ssh,
+            port,
+            serial_device: None,
+            baud_rate: 9600,
+            ssh_key_path: None,
+            jump_hosts: None,
+            enable_secret: None,
+        }
+    }
+
+    async fn connected(port: u16) -> SshClient {
+        let mut client = SshClient::new("127.0.0.1".to_string(), port);
+        client.connect_with_credentials(&creds(port)).await.expect("fake server accepts");
+        client.set_write_timeout(Duration::from_millis(300));
+        client
+    }
+
+    /// Fails the test instead of hanging it when an await is unbounded.
+    async fn must_finish<T>(op: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(8), op).await.expect("SSH I/O is unbounded")
+    }
+
+    async fn eventually(what: &str, check: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never happened: {what}");
+    }
+
+    #[tokio::test]
+    async fn command_send_the_switch_never_takes_fails_with_a_timeout() {
+        let server = FakeServer::spawn(Script { window: 0, ..Script::default() }).await;
+        let mut client = connected(server.port).await;
+
+        let err = must_finish(client.execute_command("show version")).await.unwrap_err().to_string();
+
+        assert!(err.contains("write") && err.contains("timed out") && err.contains("127.0.0.1"), "{err}");
+        assert!(client.timed_out());
+    }
+
+    #[tokio::test]
+    async fn pager_reply_the_switch_never_takes_fails_with_a_timeout() {
+        for reply in ["port1\r\n-- MORE --", "banner\r\nPress any key to continue"] {
+            // The one byte of window is used up by the command itself.
+            let server = FakeServer::spawn(Script { reply, window: 1 }).await;
+            let mut client = connected(server.port).await;
+
+            let err = must_finish(client.execute_command("")).await.unwrap_err().to_string();
+
+            assert!(err.contains("write") && err.contains("timed out"), "{reply}: {err}");
+            assert!(client.timed_out());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_prompt_marks_the_session_as_timed_out_until_reconnected() {
+        let server = FakeServer::spawn(Script { reply: "", ..Script::default() }).await;
+        let mut client = connected(server.port).await;
+        assert!(!client.timed_out());
+
+        let err = must_finish(client.wait_for_prompt(1)).await.unwrap_err().to_string();
+
+        assert!(err.contains("Timeout waiting for prompt") && err.contains("127.0.0.1"), "{err}");
+        assert!(client.timed_out());
+    }
+
+    #[tokio::test]
+    async fn disconnect_on_a_stalled_connection_is_bounded_and_closes_it() {
+        let server = FakeServer::spawn(Script { window: u32::MAX, ..Script::default() }).await;
+        let (port, stalled) = relay(server.port).await;
+        let mut client = connected(port).await;
+        // Long enough for russh to have filled the socket and blocked.
+        client.set_write_timeout(Duration::from_secs(3));
+        stalled.store(true, Ordering::SeqCst);
+        // Far more than the socket buffers hold, so russh's writer blocks and
+        // its queue fills up.
+        let huge = "x".repeat(16 * 1024 * 1024);
+        let err = must_finish(client.execute_command(&huge)).await.unwrap_err().to_string();
+        assert!(err.contains("timed out"), "{}", &err[..err.len().min(200)]);
+
+        let mut socket = client.socket.as_ref().unwrap().try_clone().unwrap();
+        let err = must_finish(client.disconnect()).await.unwrap_err().to_string();
+
+        let write = std::io::Write::write(&mut socket, b"x").map_err(|e| e.kind());
+        assert_eq!(write, Err(std::io::ErrorKind::BrokenPipe), "the socket is cut");
+
+        assert!(err.contains("disconnect") && err.contains("timed out") && err.contains("127.0.0.1"), "{err}");
+    }
+
+    fn via_jump(target_port: u16, jump_port: u16) -> Credentials {
+        Credentials {
+            jump_hosts: Some(vec![JumpHost {
+                host: "127.0.0.1".to_string(),
+                username: Some("jump".to_string()),
+                port: Some(jump_port),
+                ssh_key_path: None,
+                password: Some("password".to_string()),
+            }]),
+            ..creds(target_port)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connect_timeout_through_a_jump_host_closes_it_and_keeps_the_target_address() {
+        let jump = FakeServer::spawn(Script::default()).await;
+        let mut client = SshClient::new("192.0.2.7".to_string(), 22).with_connect_timeout(Duration::from_secs(2));
+
+        let err = must_finish(client.connect_with_credentials(&via_jump(22, jump.port))).await.unwrap_err().to_string();
+
+        assert!(err.contains("192.0.2.7:22") && err.contains("timed out"), "{err}");
+        assert_eq!((client.host.as_str(), client.port), ("192.0.2.7", 22), "a retry must dial the switch");
+        eventually("jump host session closed", || jump.closed.load(Ordering::SeqCst)).await;
+    }
+
+    #[tokio::test]
+    async fn disconnecting_the_chain_closes_a_jump_session_that_never_carried_a_connection() {
+        let jump = FakeServer::spawn(Script::default()).await;
+        let creds = via_jump(22, jump.port);
+        let chain = JumpHostChain::establish(creds.jump_hosts.as_ref().unwrap(), "192.0.2.7", 22, "admin")
+            .await
+            .unwrap();
+
+        must_finish(chain.disconnect()).await.unwrap();
+
+        eventually("jump host session closed", || jump.closed.load(Ordering::SeqCst)).await;
     }
 }
