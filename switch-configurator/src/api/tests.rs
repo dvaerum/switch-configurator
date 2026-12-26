@@ -4877,6 +4877,43 @@ port3       Enabled   Delivering        7.00           2.10                   Lo
         assert!(!body.contains("test-sw-forti"), "no data means no series, not zeros:\n{body}");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn metrics_publish_a_console_turn_only_once_it_is_overdue() {
+        let store = create_fortiswitch_test_store();
+        let held = store.status.try_acquire_configuring("test-sw-forti".to_string()).await.unwrap();
+        let series = r#"switch_console_turn_overdue_seconds{switch="test-sw-forti"}"#;
+
+        let (_, _, body) = metrics_text(&store).await;
+        assert!(!body.contains(series), "{body}");
+
+        tokio::time::sleep(std::time::Duration::from_secs(15 * 60)).await;
+        let (_, _, body) = metrics_text(&store).await;
+        assert!(body.contains(&format!("{series} 900")), "{body}");
+
+        held.release().await;
+        let (_, _, body) = metrics_text(&store).await;
+        assert!(!body.contains(series), "{body}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_switch_can_set_its_own_overdue_threshold_and_a_change_applies_to_the_next_turn() {
+        let store = create_fortiswitch_test_store();
+        store.config.write().await.switches[0].settings.turn_warn_after_secs = 120;
+        let series = r#"switch_console_turn_overdue_seconds{switch="test-sw-forti"}"#;
+
+        let held = store.status.try_acquire_configuring("test-sw-forti".to_string()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(119)).await;
+        assert!(!metrics_text(&store).await.2.contains(series));
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(metrics_text(&store).await.2.contains(&format!("{series} 120")));
+        held.release().await;
+
+        store.config.write().await.switches[0].settings.turn_warn_after_secs = 1200;
+        let _held = store.status.try_acquire_configuring("test-sw-forti".to_string()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(900)).await;
+        assert!(!metrics_text(&store).await.2.contains(series));
+    }
+
     #[tokio::test]
     async fn metrics_publish_poe_class_and_the_fault_counters() {
         let store = create_fortiswitch_test_store();

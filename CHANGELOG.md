@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Warning for a stuck console turn:** when a switch's console turn is held longer than `settings.turn_warn_after_secs` (default 600), a warning is logged (again with the total duration on release) and `/metrics` has `switch_console_turn_overdue_seconds{switch}`. Nothing is cancelled or released.
+
 ### Fixed
 - **A removed switch is forgotten**: after a `DELETE`, `POST /config/reload` or file-watcher reload its status entry, PoE operations, PoE unit totals (also in `/metrics`) and kept console session are dropped, also against operations still running. Link-trap counts are kept and hidden from `/metrics` until the switch returns. Operations still waiting for the removed switch fail with `switch removed from config`; the running one finishes. See `docs/reference/api.md#removed-switches`.
 - **A switch removed by editing the YAML no longer keeps its cached lookups**: the file watcher's reload now drops the mac-table and port-status cache entries of switches that are gone, as `POST /config/reload` already did.

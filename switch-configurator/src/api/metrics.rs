@@ -36,6 +36,11 @@ pub async fn get_metrics(State(store): State<ConfigStore>) -> Response {
     let unit_gauges: [Family<Labels, Gauge>; 3] = Default::default();
     let rewalks = Family::<Labels, Counter>::default();
     let link_traps = Family::<Labels, Counter>::default();
+    let overdue = Family::<Labels, Gauge>::default();
+
+    for (switch, held) in store.status.overdue_turns().await {
+        overdue.get_or_create(&labels(&[("switch", &switch)])).set(held.as_secs() as i64);
+    }
 
     for (switch, cached) in store.poe_unit_cache.read().await.iter() {
         let at = labels(&[("switch", switch)]);
@@ -145,6 +150,12 @@ pub async fn get_metrics(State(store): State<ConfigStore>) -> Response {
         "switch_port_link_traps",
         "Link down and up traps received from the switch for the port, since the service started",
         link_traps,
+    );
+
+    registry.register(
+        "switch_console_turn_overdue_seconds",
+        "How long the switch's console turn has been held, only while over its turn_warn_after_secs",
+        overdue,
     );
 
     let mut body = String::new();
