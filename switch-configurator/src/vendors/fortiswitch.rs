@@ -1350,7 +1350,7 @@ impl SwitchVendor for FortiswitchSwitch {
     }
 
     fn supports_session_reuse(&self) -> bool {
-        true
+        !self.client.as_ref().is_some_and(ConnectionClient::timed_out)
     }
 
     async fn resume_session(&mut self) -> Result<(), VendorError> {
@@ -1358,6 +1358,9 @@ impl SwitchVendor for FortiswitchSwitch {
             .client
             .as_mut()
             .ok_or_else(|| VendorError::SshError("no open session to resume".to_string()))?;
+        if client.timed_out() {
+            return Err(VendorError::SshError("the open session timed out earlier".to_string()));
+        }
         client.probe().await.map_err(|e| VendorError::SshError(e.to_string()))?;
         // The last operation may have left the CLI inside a `config` block.
         client
@@ -5464,6 +5467,45 @@ port3       Enabled   Delivering        4.20           3.90                   Lo
     #[tokio::test]
     async fn resume_session_fails_without_an_open_session() {
         let mut switch = create_test_switch();
+        assert!(switch.resume_session().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_session_that_timed_out_is_not_kept_for_reuse() {
+        let (mut client, _console) = FakeConsole::spawn(Mode::LoggedIn);
+        client.stall_output();
+        let mut switch = create_test_switch();
+        switch.client = Some(ConnectionClient::Serial(client));
+        assert!(switch.supports_session_reuse());
+
+        let commands = ["show version".to_string()];
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), switch.execute_raw_commands(&commands))
+            .await
+            .expect("serial I/O is unbounded");
+        assert!(outcome.is_err());
+
+        assert!(!switch.supports_session_reuse(), "the pool closes it on release");
+        assert!(switch.resume_session().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_ssh_session_whose_prompt_wait_timed_out_is_not_kept_for_reuse() {
+        use crate::ssh::fake_server::{FakeServer, Script};
+
+        let server = FakeServer::spawn(Script::default()).await;
+        let mut client = SshClient::new("127.0.0.1".to_string(), server.port);
+        let mut creds = create_test_switch().config.credentials().clone();
+        creds.connection_type = ConnectionType::Ssh;
+        creds.password = Some("password".to_string());
+        creds.serial_device = None;
+        client.connect_with_credentials(&creds).await.expect("fake server accepts");
+        // Nothing was sent, so no prompt can come; `end` would still pass.
+        assert!(client.wait_for_prompt(1).await.is_err());
+
+        let mut switch = create_test_switch();
+        switch.client = Some(ConnectionClient::Ssh(client));
+
+        assert!(!switch.supports_session_reuse(), "the pool closes it on release");
         assert!(switch.resume_session().await.is_err());
     }
 

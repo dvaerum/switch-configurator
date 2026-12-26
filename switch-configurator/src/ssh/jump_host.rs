@@ -6,13 +6,23 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tracing::{debug, info, warn};
 use crate::models::ResolvedJumpHost;
+use crate::ssh::IO_TIMEOUT;
 
 pub struct JumpHostSession {
     session: Arc<tokio::sync::Mutex<russh::client::Handle<Handler>>>,
     info: ResolvedJumpHost,
-    // TCP listener for port forwarding (kept alive)
-    #[allow(dead_code)]
-    listener: Option<Arc<TcpListener>>,
+    /// Task carrying the port forward. It holds `session`, so it has to be
+    /// aborted for the session to close: it may still be waiting for a
+    /// connection that never came.
+    forwarder: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for JumpHostSession {
+    fn drop(&mut self) {
+        if let Some(task) = &self.forwarder {
+            task.abort();
+        }
+    }
 }
 
 struct Handler;
@@ -91,7 +101,7 @@ impl JumpHostSession {
         Ok(Self {
             session: Arc::new(tokio::sync::Mutex::new(session)),
             info: resolved,
-            listener: None,
+            forwarder: None,
         })
     }
 
@@ -209,25 +219,27 @@ impl JumpHostSession {
         let target_host_str = target_host.to_string();
         let target_host_clone = target_host_str.clone();
         let jump_host = self.info.hostname.clone();
-
-        // Keep listener alive by storing it
-        let listener_arc = Arc::new(listener);
-        let listener_clone = listener_arc.clone();
+        let jump_host_name = jump_host.clone();
 
         // Spawn background task to handle port forwarding
-        tokio::spawn(async move {
+        let forwarder = tokio::spawn(async move {
             // Accept ONE connection (for the target SSH connection)
-            match listener_clone.accept().await {
+            match listener.accept().await {
                 Ok((mut tcp_stream, _)) => {
                     debug!("Accepted connection on localhost:{}", local_port);
 
                     // Create SSH channel to target
                     let session_guard = session.lock().await;
-                    match session_guard.channel_open_direct_tcpip(
-                        &target_host_clone,
-                        target_port as u32,
-                        "127.0.0.1",
-                        local_port as u32,
+                    let via = format!("{}:{} via jump host {}", target_host_clone, target_port, jump_host_name);
+                    match crate::ssh::bounded(
+                        IO_TIMEOUT,
+                        &format!("Opening SSH channel to {}", via),
+                        session_guard.channel_open_direct_tcpip(
+                            &target_host_clone,
+                            target_port as u32,
+                            "127.0.0.1",
+                            local_port as u32,
+                        ),
                     ).await {
                         Ok(mut channel) => {
                             debug!("SSH channel created to {}:{}", target_host_clone, target_port);
@@ -242,8 +254,9 @@ impl JumpHostSession {
                                         match result {
                                             Ok(0) => break, // EOF
                                             Ok(n) => {
-                                                if let Err(e) = channel.data(&buf_tcp[..n]).await {
-                                                    warn!("Failed to send data through SSH channel: {}", e);
+                                                let what = format!("SSH write to {}", via);
+                                                if let Err(e) = crate::ssh::bounded(IO_TIMEOUT, &what, channel.data(&buf_tcp[..n])).await {
+                                                    warn!("{:#}", e);
                                                     break;
                                                 }
                                             }
@@ -277,7 +290,7 @@ impl JumpHostSession {
                             debug!("Port forward connection closed");
                         }
                         Err(e) => {
-                            warn!("Failed to create SSH channel: {}", e);
+                            warn!("{:#}", e);
                         }
                     }
                 }
@@ -287,8 +300,7 @@ impl JumpHostSession {
             }
         });
 
-        // Store listener to keep it alive
-        self.listener = Some(listener_arc);
+        self.forwarder = Some(forwarder);
 
         info!(
             "Port forward established: localhost:{} -> {}:{} (via {})",
