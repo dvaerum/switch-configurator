@@ -393,14 +393,8 @@ impl ArubaSwitch {
     }
 
     /// Query the switch's learned MAC-address table (FDB), connecting for
-    /// the duration of this one command only. ArubaOS-Switch's `show
-    /// mac-address` does not include VLAN in its output (unlike Cisco's
-    /// `show mac address-table`), so `vlan_id` is always `None` here.
-    ///
-    /// UNVERIFIED against real hardware — no Aruba unit was available to
-    /// confirm the exact column layout when this was added; both parsed
-    /// entries and raw output are returned so a parsing gap doesn't hide
-    /// the answer.
+    /// the duration of this one command only. Both parsed entries and raw
+    /// output are returned so a parsing gap doesn't hide the answer.
     pub async fn get_mac_table(&mut self) -> Result<(Vec<MacTableEntry>, String), VendorError> {
         let outputs = self
             .client
@@ -2436,19 +2430,16 @@ fn is_command_rejected(raw: &str) -> bool {
 
 /// Parse ArubaOS-Switch `show mac-address` output into structured entries.
 ///
-/// Expected layout (per HP ProCurve/ArubaOS-Switch CLI docs): a header/
-/// separator block followed by rows of `<MAC Address>  <Port>`, where the
-/// MAC is hyphen-grouped as three 4-hex-digit blocks (e.g.
-/// `0011-2233-4455`). VLAN is not part of this command's output on
-/// ArubaOS-Switch, so `vlan_id` is always `None`. Best-effort: a line is
-/// only parsed if its first token matches that MAC shape; anything else
-/// (headers, separators, blank lines) is skipped.
+/// Rows are `<MAC Address>  <Port>  <VLAN>`, the MAC as two 6-hex-digit
+/// groups (`00005e-005301`). Lines not starting with a MAC (headers,
+/// separators, blank lines, terminal escapes) are skipped.
 ///
-/// UNVERIFIED against real hardware — see `get_mac_table` doc comment.
+/// Rows verified on a 2530-8G-PoE+ (YA.16.06.0006); a 2930F (WC.16.10) was
+/// seen with the same columns but an empty table.
 fn parse_mac_table(raw: &str) -> Vec<MacTableEntry> {
     fn looks_like_mac(token: &str) -> bool {
         let parts: Vec<&str> = token.split('-').collect();
-        parts.len() == 3 && parts.iter().all(|p| p.len() == 4 && p.chars().all(|c| c.is_ascii_hexdigit()))
+        parts.len() == 2 && parts.iter().all(|p| p.len() == 6 && p.chars().all(|c| c.is_ascii_hexdigit()))
     }
 
     raw.lines()
@@ -2459,9 +2450,10 @@ fn parse_mac_table(raw: &str) -> Vec<MacTableEntry> {
                 return None;
             }
             let port_id = tokens.get(1)?.to_string();
+            let vlan_id = tokens.get(2).and_then(|v| v.parse::<u16>().ok());
             Some(MacTableEntry {
                 mac_address: mac.to_string(),
-                vlan_id: None,
+                vlan_id,
                 port_id,
             })
         })
@@ -6159,27 +6151,39 @@ interface 48
         assert_eq!(cmds[1], "interface 5");
     }
 
+    // Recorded from a 2530-8G-PoE+ (J9774A, YA.16.06), `show mac-address`; MACs and VLANs replaced.
+    const SHOW_MAC_ADDRESS_2530: &str = "\x1b[24;18H\x1b[?25h\x1b[24;1H\x1b[1;24r\x1b[24;1H\r\n Status and Counters - Port Address Table\r\n\r\n  MAC Address   Port  VLAN\r\n  ------------- ----- ----\r\n  00005e-005301 2     10  \r\n  00005e-0053af 10    10  \r\n  00005e-005303 9     20  \r\n \r\n\r\n\x1b[1;24r\x1b[24;1H\x1b[24;1Hswitch# \x1b[24;1H";
+
+    // Recorded from a 2930F (WC.16.10) with nothing learned.
+    const SHOW_MAC_ADDRESS_2930F_EMPTY: &str = "\x1b[24;1H\x1b[1;24r\x1b[24;1H\r\n Status and Counters - Port Address Table\r\n\r\n  MAC Address       Port                            VLAN\r\n  ----------------- ------------------------------- ----\r\n \r\n\r\n\x1b[1;24r\x1b[24;1Hswitch> ";
+
     #[test]
-    fn test_parse_mac_table_basic() {
-        let raw = "  MAC Address     Located on Port\n\
-                    ---------------  ----------------\n\
-                    0011-2233-4455    5\n\
-                    aabb-ccdd-eeff    12\n";
-        let entries = parse_mac_table(raw);
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].mac_address, "0011-2233-4455");
-        assert_eq!(entries[0].vlan_id, None);
-        assert_eq!(entries[0].port_id, "5");
-        assert_eq!(entries[1].port_id, "12");
+    fn test_parse_mac_table_real_2530_output() {
+        let entry = |mac: &str, port: &str, vlan| MacTableEntry {
+            mac_address: mac.to_string(),
+            vlan_id: Some(vlan),
+            port_id: port.to_string(),
+        };
+        assert_eq!(
+            parse_mac_table(SHOW_MAC_ADDRESS_2530),
+            vec![
+                entry("00005e-005301", "2", 10),
+                entry("00005e-0053af", "10", 10),
+                entry("00005e-005303", "9", 20),
+            ]
+        );
     }
 
     #[test]
-    fn test_parse_mac_table_skips_non_mac_lines() {
-        let raw = "Status and Counters - Port Address Table\n\
-                    ---------------  ----------------\n\
-                    0011-2233-4455    5\n";
-        let entries = parse_mac_table(raw);
+    fn test_parse_mac_table_real_2930f_empty_table() {
+        assert!(parse_mac_table(SHOW_MAC_ADDRESS_2930F_EMPTY).is_empty());
+    }
+
+    #[test]
+    fn test_parse_mac_table_without_vlan_column() {
+        let entries = parse_mac_table("  00005e-005301 5\r\n");
         assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].vlan_id, None);
     }
 
     #[test]
@@ -6189,7 +6193,8 @@ interface 48
 
     #[test]
     fn test_is_command_rejected_detects_invalid_input() {
-        let raw = "Invalid input: mac-address\n";
+        // Recorded from a 2930F (WC.16.10): the echo and the message share a line.
+        let raw = "show mac-addres-bogusInvalid input: mac-addres-bogus\r\n";
         assert!(is_command_rejected(raw));
     }
 

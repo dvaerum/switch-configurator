@@ -678,7 +678,7 @@ Last-Modified: Wed, 30 Sep 2026 13:24:55 GMT
 **Not modified:** `304 Not Modified` (same headers, empty body) — returned when `If-None-Match` matches the current cache entry's `ETag`.
 
 **Response Fields:**
-- `entries` (array): Best-effort parsed rows. `vlan_id` is `null` on Aruba (ArubaOS-Switch's `show mac-address` has no VLAN column).
+- `entries` (array): Best-effort parsed rows. `vlan_id` is `null` where the row has no numeric VLAN (Cisco's `All` rows).
 - `raw_output` (string): The unparsed command output, always included — if the parser misses a row or the format differs from what was expected, the raw text is still there to read.
 
 **Errors:**
@@ -693,10 +693,15 @@ Last-Modified: Wed, 30 Sep 2026 13:24:55 GMT
 | Vendor | Raw command | MAC notation | VLAN in output |
 |---|---|---|---|
 | FortiSwitch | `diagnose switch mac-address list` | colon-grouped (`00:11:22:33:44:55`) | yes |
-| Aruba | `show mac-address` | hyphen-grouped (`0011-2233-4455`) | no (`vlan_id` always `null`) |
+| Aruba | `show mac-address` | two hyphen-separated halves (`001122-334455`) | yes |
 | Cisco | `show mac address-table` | dot-grouped (`0011.2233.4455`) | yes |
 
-**⚠️ Verification status:** FortiSwitch has been confirmed against real hardware (IT-02876-sw1, S124FF firmware, via provision@'s integration testing — both real MAC entries parsed correctly, including port_id). Aruba and Cisco are still unverified, built from documented CLI syntax only — treat their `entries` as best-effort until confirmed against a real switch of each vendor. `raw_output` is always included regardless, so a parsing gap doesn't hide the answer in the meantime.
+**⚠️ Verification status:** FortiSwitch has been confirmed against real hardware (IT-02876-sw1, S124FF firmware, via provision@'s integration testing — both real MAC entries parsed correctly, including port_id). Aruba and Cisco, verified on lab switches over the serial console:
+
+- Aruba 2530-8G-PoE+ (J9774A, YA.16.06.0006): learned rows parse, with port and VLAN. Aruba 2930F (WC.16.10.0023): same columns, but only an empty table and the `Invalid input:` rejection marker were seen.
+- Cisco C9300-24U (IOS-XE 16.9.2): `STATIC` rows (`All` / `CPU` / `VlN`) and the `% Invalid input detected` rejection marker. No `DYNAMIC` row has been captured from hardware.
+
+Not checked: trunk port names, other models and firmwares. `raw_output` is always included regardless, so a parsing gap doesn't hide the answer in the meantime.
 
 **Example:**
 

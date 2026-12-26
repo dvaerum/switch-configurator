@@ -25,12 +25,8 @@ impl CiscoSwitch {
     }
 
     /// Query the switch's learned MAC-address table (FDB), connecting for
-    /// the duration of this one command only.
-    ///
-    /// UNVERIFIED against real hardware — no Cisco unit was available to
-    /// confirm the exact column layout when this was added; both parsed
-    /// entries and raw output are returned so a parsing gap doesn't hide
-    /// the answer.
+    /// the duration of this one command only. Both parsed entries and raw
+    /// output are returned so a parsing gap doesn't hide the answer.
     pub async fn get_mac_table(&mut self) -> Result<(Vec<MacTableEntry>, String), VendorError> {
         let outputs = self
             .client
@@ -1417,10 +1413,11 @@ fn is_command_rejected(raw: &str) -> bool {
 /// `<VLAN> <MAC Address> <Type> <Ports>`, where the MAC is dot-grouped as
 /// three 4-hex-digit blocks (e.g. `0011.2233.4455`) per Cisco's standard
 /// notation. Best-effort: a line is only parsed if its second token matches
-/// that MAC shape; anything else (headers, separators, blank lines,
-/// multi-port "Ports" entries not tied to a single port) is skipped.
+/// that MAC shape; anything else (headers, separators, blank lines, the
+/// total count) is skipped.
 ///
-/// UNVERIFIED against real hardware — see `get_mac_table` doc comment.
+/// Verified on a C9300-24U (IOS-XE 16.9.2) with `STATIC` rows only (`All`,
+/// `CPU`, `Vl10`); no `DYNAMIC` row has been captured from hardware.
 fn parse_mac_table(raw: &str) -> Vec<MacTableEntry> {
     fn looks_like_mac(token: &str) -> bool {
         let parts: Vec<&str> = token.split('.').collect();
@@ -2790,6 +2787,28 @@ mod tests {
                       10    0011.2233.4455    DYNAMIC     Gi1/0/5\n";
         let entries = parse_mac_table(raw);
         assert_eq!(entries.len(), 1);
+    }
+
+    // Recorded from a Catalyst 9300-24U (IOS-XE 16.9.2) with nothing learned;
+    // the switch's own MACs replaced, most reserved multicast rows cut.
+    const SHOW_MAC_ADDRESS_TABLE: &str = "show mac address-table\r\n          Mac Address Table\r\n-------------------------------------------\r\n\r\nVlan    Mac Address       Type        Ports\r\n----    -----------       --------    -----\r\n All    0100.0ccc.cccc    STATIC      CPU\r\n All    ffff.ffff.ffff    STATIC      CPU\r\n  10    0000.5e00.5301    STATIC      Vl10 \r\n  30    0000.5e00.5302    STATIC      Vl30 \r\nTotal Mac Addresses for this criterion: 4\r\nswitch#";
+
+    #[test]
+    fn test_parse_mac_table_real_9300_output() {
+        let parsed: Vec<_> = parse_mac_table(SHOW_MAC_ADDRESS_TABLE)
+            .into_iter()
+            .map(|e| (e.mac_address, e.vlan_id, e.port_id))
+            .collect();
+        let row = |mac: &str, vlan, port: &str| (mac.to_string(), vlan, port.to_string());
+        assert_eq!(
+            parsed,
+            vec![
+                row("0100.0ccc.cccc", None, "CPU"),
+                row("ffff.ffff.ffff", None, "CPU"),
+                row("0000.5e00.5301", Some(10), "Vl10"),
+                row("0000.5e00.5302", Some(30), "Vl30"),
+            ]
+        );
     }
 
     #[test]

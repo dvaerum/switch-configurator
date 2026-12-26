@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Aruba MAC table lookup returned no entries**: `GET /switches/{id}/mac-table` expected MACs like `0011-2233-4455`, but ArubaOS-Switch prints `001122-334455`, so `entries` was always empty on real switches. Entries now also carry `vlan_id`. Verified against output from a 2530-8G-PoE+; the Cisco parser was checked on a C9300-24U.
 - **No more compiler or clippy warnings** (`switch-configurator` 0.35.2, `switch-configurator-ui` patch bump): the binary no longer compiles every module a second time (it uses the library), which had doubled most warnings. The rest are fixed: dead code removed or marked test-only, regexes compiled once instead of per loop, unused variables and imports dropped, complex types named, and two unreachable `match` arms removed in the Aruba and Cisco trap handling. No behaviour change.
 
 ### Added
