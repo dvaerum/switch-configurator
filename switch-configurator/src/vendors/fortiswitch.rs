@@ -2997,6 +2997,8 @@ fn is_command_rejected(raw: &str) -> bool {
 /// Per-port PoE power from `get switch poe inline` (the only place a FortiSwitch
 /// reports watts: its SNMP agent has none). Rows are
 /// `portN <Enabled|Disabled> <state> <max W> <consumption W> <priority> <class>`.
+/// The state can be more than one word (seen as shifted columns on a 124F), so
+/// the watts are the first two adjacent numbers, not fixed positions.
 pub fn parse_poe_inline_power(output: &str) -> Vec<crate::models::PoePortPower> {
     output
         .lines()
@@ -3009,13 +3011,15 @@ pub fn parse_poe_inline_power(output: &str) -> Vec<crate::models::PoePortPower> 
                 "Disabled" => false,
                 _ => return None,
             };
+            let watts = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
+            let max = (3..f.len()).find(|&i| watts(i).is_some() && watts(i + 1).is_some());
             Some(crate::models::PoePortPower {
                 port_id: port.to_string(),
                 enabled,
                 state: f.get(2).map(|s| s.to_string()),
-                reserved_watts: f.get(3).and_then(|v| v.parse().ok()),
-                draw_watts: f.get(4).and_then(|v| v.parse().ok()),
-                class: f.get(6).and_then(|v| v.parse().ok()),
+                reserved_watts: max.and_then(watts),
+                draw_watts: if enabled { max.and_then(|i| watts(i + 1)) } else { Some(0.0) },
+                class: max.and_then(|i| f.get(i + 3)).and_then(|v| v.parse().ok()),
             })
         })
         .collect()
@@ -3436,6 +3440,19 @@ port3       Enabled   Delivering        15.40          3.90                   Lo
         assert_eq!((power[2].enabled, power[2].state.as_deref(), power[2].class), (true, Some("Delivering"), Some(2)));
         assert_eq!((power[2].reserved_watts, power[2].draw_watts), (Some(15.4), Some(3.9)));
         assert!(!power[1].enabled);
+    }
+
+    #[test]
+    fn poe_inline_power_reads_the_columns_after_a_two_word_state() {
+        // Not a recording: built from the 124F symptom (reserved and class null,
+        // draw equal to Max-Power), which a two-word state produces.
+        let raw = "Interface   Status    State             Max-Power(W)   Power-consumption(W)   Priority   Class   Error\r\n\
+port1       Enabled   Delivering Power  16.20          3.90                   Low        3       \r\n\
+port2       Disabled  Delivering Power  16.20          3.90                   Low        3       \r\n";
+        let power = parse_poe_inline_power(raw);
+        assert_eq!(power[0].state.as_deref(), Some("Delivering"));
+        assert_eq!((power[0].reserved_watts, power[0].draw_watts, power[0].class), (Some(16.2), Some(3.9), Some(3)));
+        assert_eq!(power[1].draw_watts, Some(0.0), "a disabled port draws nothing");
     }
 
     #[test]

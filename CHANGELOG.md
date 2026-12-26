@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **FortiSwitch 124F `poe-power` reported Max-Power as `draw_watts`** (`switch-configurator` 0.36.1): a state of more than one word shifted every column, so powered ports read a constant draw with `reserved_watts` and `class` null. The watt columns are now found wherever the state ends, and a disabled port reads 0 W. Not yet checked against a 124F listing.
+
 ### Added
 - **Warning for a stuck console turn:** when a switch's console turn is held longer than `settings.turn_warn_after_secs` (default 600), a warning is logged (again with the total duration on release) and `/metrics` has `switch_console_turn_overdue_seconds{switch}`. Nothing is cancelled or released. (This and the fixes below: `switch-configurator` 0.36.0, `switch-configurator-ui` 0.10.3.)
 
