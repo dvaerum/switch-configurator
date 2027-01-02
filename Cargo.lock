@@ -2928,7 +2928,7 @@ dependencies = [
  "serde_path_to_error",
  "serde_yaml",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.32",
  "tokio",
  "tokio-serial",
  "tokio-stream",
