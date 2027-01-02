@@ -11,7 +11,7 @@ tower = "0.5"
 tower-http = { version = "0.7", features = ["trace"] }
 
 # Template engine
-askama = "0.12"
+askama = "0.16"
 askama_axum = "0.4"
 
 # Async runtime
