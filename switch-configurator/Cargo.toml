@@ -30,7 +30,7 @@ tokio-serial = "5.4"
 
 # Configuration and file watching
 notify = "6.1"
-config = "0.14"
+config = "0.15"
 
 # Logging
 tracing = "0.1"
