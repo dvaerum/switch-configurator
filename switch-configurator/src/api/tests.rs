@@ -4805,8 +4805,8 @@ port3       Enabled   Delivering        7.00           2.10                   Lo
     async fn a_trap_sent_over_udp_reaches_the_counters() {
         let store = create_fortiswitch_test_store();
         store.config.write().await.switches[0].management_ip = Some("127.0.0.1".to_string());
-        let receiver = async_snmp::NotificationReceiver::bind("127.0.0.1:0").await.expect("bind");
-        let addr = receiver.local_addr();
+        let receiver = async_snmp::NotificationReceiver::spawn("127.0.0.1:0").await.expect("bind");
+        let addr = receiver.bound_addresses()[0].local_addr;
         let serving = tokio::spawn(crate::traps::serve(store.clone(), receiver));
 
         let client = async_snmp::Client::builder((addr.ip().to_string(), addr.port()), async_snmp::Auth::v2c("public"))
@@ -5409,4 +5409,59 @@ async fn status_is_untouched_without_a_forwarded_prefix() {
     let json: Value = serde_json::from_slice(&body).unwrap();
     assert!(json["api"]["endpoints"][0].as_str().unwrap().starts_with("GET /"));
     assert!(!json["api"]["endpoints"][0].as_str().unwrap().contains("switch-configurator-api"));
+}
+
+/// The router's path syntax is only checked at runtime, so request every advertised route (and the
+/// few unlisted ones). An unmatched request is a bare 404/405 with no content type; a handler's own
+/// 404 is JSON.
+#[tokio::test]
+async fn every_advertised_and_unlisted_route_reaches_a_handler() {
+    let app = crate::api::create_router(create_test_config_store_async().await);
+    let unlisted = [
+        "GET /switches/:id/overlay/:filename",
+        "DELETE /switches/:id/overlay/:filename",
+        "GET /config/main-file",
+        "GET /switches/:id/merge-preview",
+    ];
+    for entry in crate::api::API_ENDPOINTS.iter().copied().chain(unlisted) {
+        let (method, path) = entry.split_once(' ').unwrap();
+        let uri = path.replace(":id", "nope").replace(":port_id", "1").replace(":filename", "x.yaml");
+        let req = Request::builder().method(method).uri(&uri).body(Body::empty()).unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let unmatched = matches!(resp.status(), StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED)
+            && !resp.headers().contains_key("content-type");
+        assert!(!unmatched, "{entry}: no route for {uri} ({})", resp.status());
+    }
+}
+
+/// `Option<TypedHeader<_>>` changed meaning in axum 0.8: a header that fails to decode now rejects
+/// the request. Pin what clients see for `If-None-Match` on a cached answer.
+#[tokio::test]
+async fn if_none_match_absent_matching_and_unparseable() {
+    let store = create_test_config_store_async().await;
+    let generation_id = uuid::Uuid::new_v4();
+    store.mac_table_cache.write().await.insert(
+        "test-sw-01".to_string(),
+        crate::config::CachedMacTable {
+            entries: vec![],
+            raw_output: String::new(),
+            fetched_at: chrono::Utc::now(),
+            generation_id,
+        },
+    );
+    let app = crate::api::create_router(store);
+    let matching = format!("\"{generation_id}\"");
+    for (value, want) in [
+        (None, StatusCode::OK),
+        (Some(matching.as_str()), StatusCode::NOT_MODIFIED),
+        (Some("garbage"), StatusCode::OK),
+        (Some(""), StatusCode::OK),
+    ] {
+        let mut req = Request::builder().uri("/switches/test-sw-01/mac-table");
+        if let Some(v) = value {
+            req = req.header("if-none-match", v);
+        }
+        let resp = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(resp.status(), want, "If-None-Match: {value:?}");
+    }
 }

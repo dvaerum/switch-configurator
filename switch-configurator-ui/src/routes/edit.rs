@@ -1,4 +1,5 @@
 use askama::Template;
+use askama_web::WebTemplate;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect};
 use axum::Form;
@@ -107,7 +108,7 @@ pub struct EditableVlan {
     pub collision_note: Option<String>,
 }
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(path = "edit_vlans.html")]
 struct EditVlansTemplate {
     switch_id: String,
@@ -378,7 +379,7 @@ fn tagged_vlan_choices(vlans: &[VlanOption], tagged: &[u16]) -> Vec<TaggedVlanCh
     }).collect()
 }
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(path = "edit_ports.html")]
 struct EditPortsTemplate {
     switch_id: String,
@@ -495,7 +496,7 @@ pub struct EditableMirror {
     pub direction: String,
 }
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(path = "edit_mirrors.html")]
 struct EditMirrorsTemplate {
     switch_id: String,
@@ -590,7 +591,7 @@ pub async fn remove_mirror(
 // SNMP editing
 // ============================================================================
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(path = "edit_snmp.html")]
 struct EditSnmpTemplate {
     switch_id: String,

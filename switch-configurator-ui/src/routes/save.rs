@@ -1,4 +1,5 @@
 use askama::Template;
+use askama_web::WebTemplate;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect};
 use axum::Form;
@@ -144,7 +145,7 @@ fn exclude_main_config_rows(
     (vlans, ports)
 }
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(path = "partials/save_dialog.html")]
 struct SaveDialogTemplate {
     switch_id: String,

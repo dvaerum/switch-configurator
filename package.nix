@@ -29,7 +29,11 @@ pkgs.rustPlatform.buildRustPackage {
       ||
         # Include UI crate directory and all contents
         baseName == "switch-configurator-ui"
-      || (pkgs.lib.hasPrefix "switch-configurator-ui/" relPath);
+      || (pkgs.lib.hasPrefix "switch-configurator-ui/" relPath)
+      ||
+        # The tests load the shipped examples
+        baseName == "examples"
+      || (pkgs.lib.hasPrefix "examples/" relPath);
   };
 
   cargoLock = {
@@ -40,8 +44,6 @@ pkgs.rustPlatform.buildRustPackage {
 
   # russh's crypto backend; nixpkgs makes aws-lc-sys use the system library.
   buildInputs = buildInputs ++ [ pkgs.aws-lc ];
-
-  doCheck = false;
 
   meta = with pkgs.lib; {
     description = "Multi-vendor network switch configurator with web UI";

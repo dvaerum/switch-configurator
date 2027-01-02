@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use async_snmp::agent::Agent;
 use async_snmp::handler::{BoxFuture, GetNextResult, GetResult, HandlerResult, MibHandler, OidTable, RequestContext};
-use async_snmp::{Oid, Value, VarBind};
+use async_snmp::{ListenerSource, Oid, Value, VarBind};
 
 use super::mapping::*;
 use super::{Row, SnmpValue};
@@ -45,12 +45,19 @@ impl MibHandler for TableHandler {
             Ok(self.table.get(oid).cloned().map(GetResult::Value).unwrap_or(GetResult::NoSuchObject))
         })
     }
-    fn get_next<'a>(&'a self, _ctx: &'a RequestContext, oid: &'a Oid) -> BoxFuture<'a, HandlerResult<GetNextResult>> {
+    fn get_next<'a>(
+        &'a self,
+        _ctx: &'a RequestContext,
+        prefix: &'a Oid,
+        after: &'a Oid,
+        before: Option<&'a Oid>,
+    ) -> BoxFuture<'a, HandlerResult<GetNextResult>> {
         Box::pin(async move {
             self.track().await;
             Ok(self
                 .table
-                .get_next(oid)
+                .get_next(after)
+                .filter(|(next, _)| next.starts_with(prefix) && before.is_none_or(|b| *next < b))
                 .map(|(next, value)| GetNextResult::Value(VarBind::new(next.clone(), value.clone())))
                 .unwrap_or(GetNextResult::EndOfMibView))
         })
@@ -73,16 +80,18 @@ pub async fn agent_serving_tracked(
     let in_flight = Arc::new(InFlight::default());
     let handler = TableHandler { table, in_flight: in_flight.clone(), delay };
     let agent = Agent::builder()
-        .bind("127.0.0.1:0")
+        .listener(ListenerSource::udp("127.0.0.1:0"))
         .community("public")
         .allow_all_access()
-        .handler(Oid::from_slice(&[1, 3, 6, 1, 2, 1]), Arc::new(handler))
-        .build()
+        .read_handler(Oid::from_slice(&[1, 3, 6, 1, 2, 1]), Arc::new(handler))
+        .prepare()
         .await
         .expect("agent");
-    let addr = agent.local_addr();
+    let (agent, runner, _) = agent.into_parts();
+    let addr = agent.bound_addresses()[0].local_addr;
     let task = tokio::spawn(async move {
-        let _ = agent.run().await;
+        let _agent = agent;
+        let _ = runner.run().await;
     });
     (addr, task, in_flight)
 }

@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **SNMP library updated** (`async-snmp` 0.18.1 → 0.20.2, `switch-configurator` 0.36.4): request timeout, retries and GETBULK size are unchanged. A walk now fails with an error, instead of returning what it had, when an agent sends an empty GETBULK reply, a NULL value or another malformed batch. A trap whose first two values are not named as the standard says is now accepted only if it carries `snmpTrapOID.0`. Not yet checked on real switches.
+- **Web framework and template upgrade** (`switch-configurator` 0.36.3, `switch-configurator-ui` 0.10.4): axum 0.8, axum-extra 0.12, askama 0.16, and `askama_web` in place of the removed `askama_axum`. The UI now needs Rust 1.88. Routes and pages are unchanged. Visible differences: a JSON request body with text after the document is now rejected with `400` (it was ignored), the plain-text rejection messages for bad query strings and forms now name the field, and pages escape `< > & " '` as numeric entities.
+
 ### Fixed
-- **SSH library updated** (`switch-configurator` 0.36.2): `russh` 0.45 → 0.67, with `russh-keys` now part of it, bringing upstream's security fixes. The offered algorithms are unchanged, including those old switches need, and are now spelled out so a later russh release cannot drop one. RSA host keys under 1024 bits are no longer accepted. Tested against OpenSSH 10.6 and the in-process server, not against real switches.
+- **SSH library updated** (`switch-configurator` 0.36.5): `russh` 0.45 → 0.67, with `russh-keys` now part of it, bringing upstream's security fixes. The offered algorithms are unchanged, including those old switches need, and are now spelled out so a later russh release cannot drop one. RSA host keys under 1024 bits are no longer accepted. Tested against OpenSSH 10.6 and the in-process server, not against real switches.
+- **The Nix build ran no tests** (`switch-configurator` 0.36.2): `doCheck` was off, so CI only showed that the code compiled. It is on now, and the build source includes `examples/`, which a test loads.
 - **FortiSwitch 124F `poe-power` reported Max-Power as `draw_watts`** (`switch-configurator` 0.36.1): a state of more than one word shifted every column, so powered ports read a constant draw with `reserved_watts` and `class` null. The watt columns are now found wherever the state ends, and a disabled port reads 0 W. Checked live on a 124F: delivering ports read 1.6 to 2.3 W against 16.2 W reserved, with class set.
 
 ### Added

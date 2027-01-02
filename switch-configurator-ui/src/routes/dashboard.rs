@@ -1,4 +1,5 @@
 use askama::Template;
+use askama_web::WebTemplate;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect};
 
@@ -43,7 +44,7 @@ pub struct ValidationFailureView {
     pub overlay_files: Vec<OverlayFileInfo>,
 }
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(path = "dashboard.html")]
 struct DashboardTemplate {
     switches: Vec<SwitchCard>,
@@ -219,7 +220,7 @@ async fn fetch_switch_cards(state: &AppState) -> Vec<SwitchCard> {
         .collect()
 }
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(path = "overlay_view.html")]
 struct OverlayViewTemplate {
     switch_id: String,
@@ -260,7 +261,7 @@ pub async fn view_overlay(
     }
 }
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(path = "main_config_view.html")]
 struct MainConfigViewTemplate {
     content: String,

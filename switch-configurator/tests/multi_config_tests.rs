@@ -439,34 +439,18 @@ mod multi_config_tests {
         );
     }
 
-    // ============================================================================
-    // Tests for Optional Fields Post-Merge Validation
-    // ============================================================================
-    // These tests verify behavior when required fields (credentials, vlans) are
-    // missing after multi-config merge. According to todo.md, these should be
-    // validated AFTER merge, not during individual file parsing.
-    // ============================================================================
-
     #[test]
-    #[ignore] // TODO: Enable once post-merge validation is implemented (Task #5)
-    fn test_missing_credentials_in_all_configs_should_fail() {
-        // Setup: No config file provides credentials for the switch
-        // Expected: Should fail with helpful error message after merge
+    fn test_missing_credentials_in_all_configs_skips_the_switch() {
         let main_config = fixtures_path("missing-credentials-all/main.yaml");
         let folder = fixtures_path("missing-credentials-all/common");
 
-        let result = AppConfig::load_multi(&main_config, &[folder]);
+        let (config, failures) = AppConfig::load_multi(&main_config, &[folder])
+            .expect("one broken switch must not fail the whole load");
 
-        // CURRENTLY: This passes but shouldn't - credentials is Option<Credentials>
-        // SHOULD: Fail with error message like:
-        // "Switch 'test-switch-missing-creds' (id: test-sw-missing-creds) is missing
-        //  required field 'credentials' after merging all configuration sources."
-        assert!(result.is_err(), "Should fail when credentials missing in all configs");
-
-        let error_msg = result.unwrap_err().to_string();
-        assert!(error_msg.contains("credentials"), "Error should mention credentials");
-        assert!(error_msg.contains("test-sw-missing-creds") || error_msg.contains("test-switch-missing-creds"),
-                "Error should identify which switch is missing credentials");
+        assert!(config.switches.is_empty(), "the switch must be left out");
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].switch_id, "test-sw-missing-creds");
+        assert!(failures[0].error.contains("credentials"), "error: {}", failures[0].error);
     }
 
     #[test]

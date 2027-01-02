@@ -1,4 +1,5 @@
 use askama::Template;
+use askama_web::WebTemplate;
 use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 use switch_configurator::models::*;
@@ -12,7 +13,7 @@ pub struct DiffEntry {
     pub change_type: String,
 }
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(path = "partials/diff_preview.html")]
 struct DiffPreviewTemplate {
     switch_id: String,
@@ -20,7 +21,7 @@ struct DiffPreviewTemplate {
     entries: Vec<DiffEntry>,
 }
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(path = "partials/command_preview.html")]
 struct CommandPreviewTemplate {
     switch_id: String,
@@ -31,7 +32,7 @@ struct CommandPreviewTemplate {
     reset_commands: Vec<String>,
 }
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(path = "partials/yaml_diff.html")]
 struct YamlDiffTemplate {
     switch_id: String,

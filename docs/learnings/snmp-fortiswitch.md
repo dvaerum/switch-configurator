@@ -159,7 +159,7 @@ end of table, so a client cannot tell a short table from a complete one. The
 same showed through the service (`GET .../mac-table?source=snmp`: 592-595
 entries for one reader, 45-140 for six, all HTTP 200) and on the IT-02876
 124F-FPOE (70, 125 and 15 entries against ~200, worse with more readers).
-`async-snmp` treats an exception value or an out-of-subtree OID as the normal
+`async-snmp` treats `endOfMibView` or an OID past the subtree as the normal
 end of a walk, which is correct for the library but means no walk-level check
 can catch this.
 
