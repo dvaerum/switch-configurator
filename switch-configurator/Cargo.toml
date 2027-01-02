@@ -23,7 +23,7 @@ humantime-serde = "1.1"
 
 # SSH for switch communication
 russh = "0.45"
-russh-keys = "0.45"
+russh-keys = "0.49"
 
 # Serial communication
 tokio-serial = "5.4"
