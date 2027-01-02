@@ -12,7 +12,7 @@
 
 use std::net::IpAddr;
 
-use async_snmp::{Notification, NotificationReceiver, Oid, Value, VarBind};
+use async_snmp::{Notification, NotificationReceiver, Oid, RunningNotificationReceiver, Value, VarBind};
 use tracing::{debug, info, warn};
 
 use crate::config::{ConfigStore, SseEvent};
@@ -94,33 +94,25 @@ pub async fn handle_link_trap(store: &ConfigStore, source: IpAddr, trap_oid: &Oi
 }
 
 /// Receives traps until the socket fails.
-pub async fn serve(store: ConfigStore, receiver: NotificationReceiver) {
-    loop {
-        let received = match receiver.recv().await {
-            Ok(received) => received,
-            Err(e) => {
-                warn!("trap receiver: {}", e);
-                continue;
-            }
-        };
-        let (trap_oid, varbinds) = match &received.notification {
-            Notification::TrapV2c { trap_oid, varbinds, .. }
-            | Notification::TrapV3 { trap_oid, varbinds, .. }
-            | Notification::InformV2c { trap_oid, varbinds, .. }
-            | Notification::InformV3 { trap_oid, varbinds, .. } => (trap_oid, varbinds),
-            Notification::TrapV1 { .. } => {
-                debug!("SNMPv1 trap from {} ignored", received.source);
-                continue;
-            }
-        };
-        handle_link_trap(&store, received.source.ip(), trap_oid, varbinds).await;
+pub async fn serve(store: ConfigStore, mut receiver: RunningNotificationReceiver) -> anyhow::Result<()> {
+    while let Some(received) = receiver.recv().await {
+        let source = received.receive_info.peer_addr();
+        if matches!(received.notification, Notification::TrapV1 { .. }) {
+            debug!("SNMPv1 trap from {} ignored", source);
+            continue;
+        }
+        match received.notification.trap_oid() {
+            Ok(trap_oid) => handle_link_trap(&store, source.ip(), &trap_oid, received.notification.varbinds()).await,
+            Err(e) => warn!("trap receiver: unreadable trap from {}: {}", source, e),
+        }
     }
+    receiver.join().await?;
+    Ok(())
 }
 
 /// Binds `listen` (`address:port`, e.g. `0.0.0.0:1162`) and serves traps on it.
 pub async fn run(store: ConfigStore, listen: String) -> anyhow::Result<()> {
-    let receiver = NotificationReceiver::bind(&listen).await?;
-    info!("receiving SNMP traps on {}", receiver.local_addr());
-    serve(store, receiver).await;
-    Ok(())
+    let receiver = NotificationReceiver::spawn(&listen).await?;
+    info!("receiving SNMP traps on {}", receiver.bound_addresses()[0].local_addr);
+    serve(store, receiver).await
 }

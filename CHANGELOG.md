@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **SNMP library updated** (`async-snmp` 0.18.1 → 0.20.2, `switch-configurator` 0.36.2): request timeout, retries and GETBULK size are unchanged. A walk now fails with an error, instead of returning what it had, when an agent sends an empty GETBULK reply, a NULL value or another malformed batch. A trap whose first two values are not named as the standard says is now accepted only if it carries `snmpTrapOID.0`. Not yet checked on real switches.
+
 ### Fixed
 - **FortiSwitch 124F `poe-power` reported Max-Power as `draw_watts`** (`switch-configurator` 0.36.1): a state of more than one word shifted every column, so powered ports read a constant draw with `reserved_watts` and `class` null. The watt columns are now found wherever the state ends, and a disabled port reads 0 W. Checked live on a 124F: delivering ports read 1.6 to 2.3 W against 16.2 W reserved, with class set.
 

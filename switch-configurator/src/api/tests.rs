@@ -4805,8 +4805,8 @@ port3       Enabled   Delivering        7.00           2.10                   Lo
     async fn a_trap_sent_over_udp_reaches_the_counters() {
         let store = create_fortiswitch_test_store();
         store.config.write().await.switches[0].management_ip = Some("127.0.0.1".to_string());
-        let receiver = async_snmp::NotificationReceiver::bind("127.0.0.1:0").await.expect("bind");
-        let addr = receiver.local_addr();
+        let receiver = async_snmp::NotificationReceiver::spawn("127.0.0.1:0").await.expect("bind");
+        let addr = receiver.bound_addresses()[0].local_addr;
         let serving = tokio::spawn(crate::traps::serve(store.clone(), receiver));
 
         let client = async_snmp::Client::builder((addr.ip().to_string(), addr.port()), async_snmp::Auth::v2c("public"))
