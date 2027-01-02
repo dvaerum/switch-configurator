@@ -60,7 +60,7 @@ libc = "0.2"
 serde_path_to_error = "0.1.20"
 
 # Home directory expansion for SSH key paths
-dirs = "5.0"
+dirs = "7.0"
 
 # SSE streaming
 tokio-stream = { version = "0.1", features = ["sync"] }
