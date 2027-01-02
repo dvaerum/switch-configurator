@@ -12,7 +12,7 @@ tower-http = { version = "0.7", features = ["trace"] }
 
 # Template engine
 askama = "0.12"
-askama_axum = "0.4"
+askama_axum = "0.5"
 
 # Async runtime
 tokio = { version = "1.41", features = ["full"] }
