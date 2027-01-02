@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use russh::client;
-use russh_keys::key;
+use russh::keys::PublicKeyOrCertificate;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,13 +50,12 @@ async fn send_bounded(
 
 struct Handler;
 
-#[async_trait::async_trait]
 impl client::Handler for Handler {
     type Error = russh::Error;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &key::PublicKey,
+        _server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         // In production, implement proper host key verification
         Ok(true)
@@ -112,23 +111,7 @@ impl SshClient {
 
     /// Connect to the switch using password authentication
     pub async fn connect_with_password(&mut self, username: &str, password: &str) -> Result<()> {
-        // Configure with legacy algorithms for network equipment compatibility
-        let mut config = russh::client::Config::default();
-        config.preferred.kex = std::borrow::Cow::Borrowed(&[
-            russh::kex::CURVE25519,
-            russh::kex::DH_G14_SHA256,
-            russh::kex::DH_G14_SHA1,  // Legacy algorithm for older switches
-            russh::kex::DH_G16_SHA512,
-        ]);
-        // Include legacy ssh-rsa for older network equipment that doesn't support modern algorithms
-        config.preferred.key = std::borrow::Cow::Borrowed(&[
-            russh_keys::key::ED25519,
-            russh_keys::key::ECDSA_SHA2_NISTP256,
-            russh_keys::key::ECDSA_SHA2_NISTP521,
-            russh_keys::key::RSA_SHA2_256,
-            russh_keys::key::RSA_SHA2_512,
-            russh_keys::key::SSH_RSA,  // Legacy ssh-rsa for older switches
-        ]);
+        let config = crate::ssh::client_config();
         let handler = Handler;
 
         let mut session = self.open_transport(config, handler).await?;
@@ -138,7 +121,7 @@ impl SshClient {
             .await
             .context("Failed to authenticate with password")?;
 
-        if !auth_res {
+        if !auth_res.success() {
             anyhow::bail!("Authentication failed");
         }
 
@@ -153,38 +136,19 @@ impl SshClient {
 
     /// Connect to the switch using key-based authentication
     pub async fn connect_with_key(&mut self, username: &str, key_path: &str) -> Result<()> {
-        // Configure with legacy algorithms for network equipment compatibility
-        let mut config = russh::client::Config::default();
-        config.preferred.kex = std::borrow::Cow::Borrowed(&[
-            russh::kex::CURVE25519,
-            russh::kex::DH_G14_SHA256,
-            russh::kex::DH_G14_SHA1,  // Legacy algorithm for older switches
-            russh::kex::DH_G16_SHA512,
-        ]);
-        // Include legacy ssh-rsa for older network equipment that doesn't support modern algorithms
-        config.preferred.key = std::borrow::Cow::Borrowed(&[
-            russh_keys::key::ED25519,
-            russh_keys::key::ECDSA_SHA2_NISTP256,
-            russh_keys::key::ECDSA_SHA2_NISTP521,
-            russh_keys::key::RSA_SHA2_256,
-            russh_keys::key::RSA_SHA2_512,
-            russh_keys::key::SSH_RSA,  // Legacy ssh-rsa for older switches
-        ]);
+        let config = crate::ssh::client_config();
         let handler = Handler;
 
-        // Expand ~ to home directory
-        let expanded_path = crate::ssh::expand_tilde(key_path);
-        let key_pair = russh_keys::load_secret_key(expanded_path.as_ref(), None)
-            .context("Failed to load SSH key")?;
+        let key = crate::ssh::load_key(key_path).context("Failed to load SSH key")?;
 
         let mut session = self.open_transport(config, handler).await?;
 
         let auth_res = session
-            .authenticate_publickey(username, Arc::new(key_pair))
+            .authenticate_publickey(username, key)
             .await
             .context("Failed to authenticate with key")?;
 
-        if !auth_res {
+        if !auth_res.success() {
             anyhow::bail!("Key authentication failed");
         }
 
@@ -1142,6 +1106,33 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("never happened: {what}");
+    }
+
+    #[tokio::test]
+    async fn a_switch_with_only_legacy_algorithms_still_connects() {
+        let server = FakeServer::spawn(Script { old_switch: true, ..Script::default() }).await;
+        let mut client = connected(server.port).await;
+
+        must_finish(client.execute_command("show version")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn key_authentication_logs_in() {
+        use russh::keys::ssh_key::{LineEnding, PrivateKey};
+
+        let server = FakeServer::spawn(Script::default()).await;
+        let key = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), key.to_openssh(LineEnding::LF).unwrap()).unwrap();
+        let creds = Credentials {
+            password: None,
+            ssh_key_path: Some(file.path().to_str().unwrap().to_string()),
+            ..creds(server.port)
+        };
+        let mut client = SshClient::new("127.0.0.1".to_string(), server.port);
+
+        must_finish(client.connect_with_credentials(&creds)).await.unwrap();
+        must_finish(client.disconnect()).await.unwrap();
     }
 
     #[tokio::test]

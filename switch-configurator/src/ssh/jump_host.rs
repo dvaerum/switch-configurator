@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use russh::client;
-use russh_keys::key;
+use russh::keys::PublicKeyOrCertificate;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
@@ -29,13 +29,12 @@ impl Drop for JumpHostSession {
 
 struct Handler;
 
-#[async_trait::async_trait]
 impl client::Handler for Handler {
     type Error = russh::Error;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &key::PublicKey,
+        _server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         // TODO: Implement proper host key verification
         Ok(true)
@@ -55,23 +54,7 @@ impl JumpHostSession {
             resolved.username, resolved.hostname, resolved.port
         );
 
-        // Configure with legacy algorithms for compatibility
-        let mut config = russh::client::Config::default();
-        config.preferred.kex = std::borrow::Cow::Borrowed(&[
-            russh::kex::CURVE25519,
-            russh::kex::DH_G14_SHA256,
-            russh::kex::DH_G14_SHA1,  // Legacy algorithm for older hosts
-            russh::kex::DH_G16_SHA512,
-        ]);
-        // Include legacy ssh-rsa for older hosts that don't support modern algorithms
-        config.preferred.key = std::borrow::Cow::Borrowed(&[
-            russh_keys::key::ED25519,
-            russh_keys::key::ECDSA_SHA2_NISTP256,
-            russh_keys::key::ECDSA_SHA2_NISTP521,
-            russh_keys::key::RSA_SHA2_256,
-            russh_keys::key::RSA_SHA2_512,
-            russh_keys::key::SSH_RSA,  // Legacy ssh-rsa
-        ]);
+        let config = crate::ssh::client_config();
         let handler = Handler;
 
         let mut session = russh::client::connect_stream(
@@ -176,14 +159,13 @@ impl JumpHostSession {
         username: &str,
         key_path: &str,
     ) -> Result<bool> {
-        // Expand ~ to home directory
-        let expanded_path = crate::ssh::expand_tilde(key_path);
-        let key_pair = russh_keys::load_secret_key(expanded_path.as_ref(), None)
+        let key = crate::ssh::load_key(key_path)
             .with_context(|| format!("Failed to load SSH key: {}", key_path))?;
 
         session
-            .authenticate_publickey(username, Arc::new(key_pair))
+            .authenticate_publickey(username, key)
             .await
+            .map(|result| result.success())
             .context("SSH key authentication failed")
     }
 
@@ -196,6 +178,7 @@ impl JumpHostSession {
         session
             .authenticate_password(username, password)
             .await
+            .map(|result| result.success())
             .context("Password authentication failed")
     }
 

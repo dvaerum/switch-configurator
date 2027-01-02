@@ -405,7 +405,7 @@ cargo run -- --one-off --debug --switch serial-switch-01
 Key dependencies and their purposes:
 - **tokio**: Async runtime for concurrent operations
 - **axum**: Web framework for REST API
-- **russh/russh-keys**: SSH client implementation for network-based switch access
+- **russh**: SSH client implementation for network-based switch access
 - **tokio-serial**: Serial port communication for direct console access
 - **notify**: File system watcher for config changes
 - **serde/serde_yaml**: Configuration serialization

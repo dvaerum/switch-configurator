@@ -386,7 +386,7 @@ cargo run -- --one-off --switch hostname-here --dry-run
 
 - **tokio**: Async runtime
 - **axum**: Web framework for REST API
-- **russh/russh-keys**: SSH client
+- **russh**: SSH client and key loading
 - **tokio-serial**: Serial port communication
 - **notify**: File system watcher
 - **serde/serde_yaml**: Configuration serialization

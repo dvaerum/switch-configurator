@@ -1,8 +1,9 @@
 //! A scripted SSH server on loopback, so tests can stall any part of a session.
 
-use async_trait::async_trait;
-use russh::server::{Auth, Config, Handler, Msg, Session};
-use russh::{Channel, ChannelId, CryptoVec};
+use russh::keys::ssh_key::{private::RsaKeypair, PrivateKey};
+use russh::keys::Algorithm;
+use russh::server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Session};
+use russh::{cipher, kex, mac, Channel, ChannelId, Preferred};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -17,11 +18,26 @@ pub(crate) struct Script {
     pub window: u32,
     /// How long it takes to answer a login.
     pub auth_delay: std::time::Duration,
+    /// Offers only what an old switch does.
+    pub old_switch: bool,
+}
+
+/// group14-sha1, a 1024-bit ssh-rsa host key, aes128-ctr and hmac-sha1.
+fn old_switch_config() -> Config {
+    let mut preferred = Preferred::DEFAULT;
+    preferred.kex = (&[kex::DH_G14_SHA1]).into();
+    preferred.key = (&[Algorithm::Rsa { hash: None }]).into();
+    preferred.cipher = (&[cipher::AES_128_CTR]).into();
+    preferred.mac = (&[mac::HMAC_SHA1]).into();
+    let mut config = Config::default();
+    config.preferred = preferred;
+    config.keys = vec![PrivateKey::from(RsaKeypair::random(&mut rand::rng(), 1024).unwrap())];
+    config
 }
 
 impl Default for Script {
     fn default() -> Self {
-        Self { reply: "\r\nSW1# ", window: 2 * 1024 * 1024, auth_delay: std::time::Duration::ZERO }
+        Self { reply: "\r\nSW1# ", window: 2 * 1024 * 1024, auth_delay: std::time::Duration::ZERO, old_switch: false }
     }
 }
 
@@ -49,21 +65,30 @@ struct Peer {
     shells: Vec<ChannelId>,
 }
 
-#[async_trait]
 impl Handler for Peer {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
         tokio::time::sleep(self.script.auth_delay).await;
         if password == WRONG_PASSWORD {
-            return Ok(Auth::Reject { proceed_with_methods: None });
+            return Ok(Auth::reject());
         }
         Ok(Auth::Accept)
     }
 
-    async fn channel_open_session(&mut self, channel: Channel<Msg>, _session: &mut Session) -> Result<bool, Self::Error> {
+    async fn auth_publickey(&mut self, _user: &str, _key: russh::server::VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
+        Ok(Auth::Accept)
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
         self.shells.push(channel.id());
-        Ok(true)
+        reply.accept().await;
+        Ok(())
     }
 
     /// Forwards along its route; without one the forward is accepted and then
@@ -75,26 +100,30 @@ impl Handler for Peer {
         port: u32,
         _originator: &str,
         _originator_port: u32,
+        reply: ChannelOpenHandle,
         _session: &mut Session,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<(), Self::Error> {
         let destination = format!("{}:{}", host, port);
         self.forwards.lock().unwrap().push(destination.clone());
         let Some(&(_, to)) = self.routes.iter().find(|(from, _)| *from == destination) else {
-            return Ok(true);
+            reply.accept().await;
+            return Ok(());
         };
         let Ok(mut tcp) = TcpStream::connect(("127.0.0.1", to)).await else {
-            return Ok(false);
+            reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
         };
+        reply.accept().await;
         tokio::spawn(async move {
             // Ends when either side closes, which is all this forward needs.
             let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut tcp).await;
         });
-        Ok(true)
+        Ok(())
     }
 
     async fn data(&mut self, channel: ChannelId, _data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
         if self.shells.contains(&channel) && !self.script.reply.is_empty() {
-            session.data(channel, CryptoVec::from_slice(self.script.reply.as_bytes()));
+            session.data(channel, self.script.reply.as_bytes().to_vec())?;
         }
         Ok(())
     }
@@ -109,11 +138,15 @@ impl FakeServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let closed = Arc::new(AtomicBool::new(false));
-        let config = Arc::new(Config {
-            keys: vec![russh_keys::key::KeyPair::generate_ed25519().unwrap()],
-            window_size: script.window,
-            ..Config::default()
-        });
+        let mut config = if script.old_switch {
+            old_switch_config()
+        } else {
+            let mut config = Config::default();
+            config.keys = vec![PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()];
+            config
+        };
+        config.window_size = script.window;
+        let config = Arc::new(config);
         let flag = closed.clone();
         let forwards = Arc::new(Mutex::new(Vec::new()));
         let peer = Peer { script, routes, forwards: forwards.clone(), shells: Vec::new() };

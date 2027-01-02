@@ -7,9 +7,9 @@
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use russh::server::{Auth, Handler, Msg, Server, Session};
-use russh::{Channel, ChannelId, CryptoVec, Pty};
+use russh::keys::{Algorithm, PrivateKey};
+use russh::server::{Auth, ChannelOpenHandle, Handler, Msg, Server, Session};
+use russh::{Channel, ChannelId, Pty};
 
 #[derive(Clone)]
 struct FakeSwitch {
@@ -75,7 +75,6 @@ fn running_config_pages() -> Vec<Vec<u8>> {
     ]
 }
 
-#[async_trait]
 impl Handler for Conn {
     type Error = russh::Error;
 
@@ -87,9 +86,11 @@ impl Handler for Conn {
     async fn channel_open_session(
         &mut self,
         _channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
         _session: &mut Session,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
     }
 
     async fn pty_request(
@@ -112,7 +113,7 @@ impl Handler for Conn {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         eprintln!("[fake-switch] shell opened");
-        session.data(channel, CryptoVec::from_slice(PROMPT));
+        session.data(channel, PROMPT.to_vec())?;
         Ok(())
     }
 
@@ -129,7 +130,7 @@ impl Handler for Conn {
             resp.extend_from_slice(b"\r\n");
             resp.extend_from_slice(&page);
             resp.extend_from_slice(if self.pending.is_empty() { PROMPT } else { MORE });
-            session.data(channel, CryptoVec::from_slice(&resp));
+            session.data(channel, resp)?;
             return Ok(());
         }
 
@@ -152,7 +153,7 @@ impl Handler for Conn {
                 resp.extend_from_slice(MORE);
                 self.pending = pages;
             }
-            session.data(channel, CryptoVec::from_slice(&resp));
+            session.data(channel, resp)?;
             return Ok(());
         }
 
@@ -160,7 +161,7 @@ impl Handler for Conn {
         let mut resp = Vec::new();
         resp.extend_from_slice(data);
         resp.extend_from_slice(PROMPT);
-        session.data(channel, CryptoVec::from_slice(&resp));
+        session.data(channel, resp)?;
         Ok(())
     }
 }
@@ -177,11 +178,9 @@ async fn main() {
         .unwrap_or(2222);
     let paginate = args.iter().any(|a| a == "--paginate");
 
-    let key = russh_keys::key::KeyPair::generate_ed25519().expect("generate host key");
-    let config = russh::server::Config {
-        keys: vec![key],
-        ..Default::default()
-    };
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("generate host key");
+    let mut config = russh::server::Config::default();
+    config.keys = vec![key];
     let mut server = FakeSwitch { paginate };
     eprintln!("[fake-switch] listening on 0.0.0.0:{port} (paginate={paginate})");
     server

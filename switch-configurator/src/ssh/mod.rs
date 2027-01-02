@@ -16,6 +16,8 @@ pub use client::SshClient;
 pub use connection::ConnectionClient;
 pub use serial::SerialClient;
 
+use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKeyWithHashAlg};
+use russh::{cipher, kex, mac};
 use std::borrow::Cow;
 
 /// Bound on one send or disconnect, and on a console going quiet.
@@ -36,6 +38,60 @@ where
         .await
         .map_err(|_| anyhow::anyhow!("{} timed out after {:?}", what, limit))?
         .with_context(|| format!("{} failed", what))
+}
+
+/// The client configuration for every SSH login, switches and jump hosts alike.
+///
+/// Old switches depend on the legacy entries, so the lists are spelled out
+/// rather than left to russh's defaults, which drop algorithms between releases
+/// (0.67 dropped the SHA-1 MACs).
+pub(crate) fn client_config() -> russh::client::Config {
+    let mut config = russh::client::Config::default();
+    config.preferred.kex = Cow::Borrowed(&[
+        kex::CURVE25519,
+        kex::DH_G14_SHA256,
+        kex::DH_G14_SHA1,
+        kex::DH_G16_SHA512,
+    ]);
+    config.preferred.key = Cow::Borrowed(&[
+        Algorithm::Ed25519,
+        Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 },
+        Algorithm::Ecdsa { curve: EcdsaCurve::NistP521 },
+        Algorithm::Rsa { hash: Some(HashAlg::Sha256) },
+        Algorithm::Rsa { hash: Some(HashAlg::Sha512) },
+        Algorithm::Rsa { hash: None }, // ssh-rsa
+    ]);
+    config.preferred.cipher = Cow::Borrowed(&[
+        cipher::CHACHA20_POLY1305,
+        cipher::AES_256_GCM,
+        cipher::AES_256_CTR,
+        cipher::AES_192_CTR,
+        cipher::AES_128_CTR,
+    ]);
+    config.preferred.mac = Cow::Borrowed(&[
+        mac::HMAC_SHA512_ETM,
+        mac::HMAC_SHA256_ETM,
+        mac::HMAC_SHA512,
+        mac::HMAC_SHA256,
+        mac::HMAC_SHA1_ETM,
+        mac::HMAC_SHA1,
+    ]);
+    config
+}
+
+/// Read an unencrypted private key from `path` (`~` allowed).
+///
+/// An RSA key signs with rsa-sha2-512 if the file is in OpenSSH format and with
+/// rsa-sha2-256 if it is PEM, whatever the server says it supports.
+pub(crate) fn load_key(path: &str) -> anyhow::Result<PrivateKeyWithHashAlg> {
+    let text = std::fs::read_to_string(expand_tilde(path).as_ref())?;
+    let key = russh::keys::decode_secret_key(&text, None)?;
+    let hash = if text.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
+        HashAlg::Sha512
+    } else {
+        HashAlg::Sha256
+    };
+    Ok(PrivateKeyWithHashAlg::new(std::sync::Arc::new(key), Some(hash)))
 }
 
 /// Expand tilde (~) in paths to the user's home directory.
@@ -93,6 +149,37 @@ pub(crate) static ANSI_ESCAPE_REGEX: std::sync::LazyLock<regex::Regex> =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key_file(text: &str) -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), text).unwrap();
+        file
+    }
+
+    fn hash_for(text: &str) -> Option<HashAlg> {
+        load_key(key_file(text).path().to_str().unwrap()).unwrap().hash_alg()
+    }
+
+    #[test]
+    fn the_rsa_signature_hash_follows_the_key_file_format() {
+        use russh::keys::ssh_key::{private::RsaKeypair, LineEnding, PrivateKey};
+
+        let key = PrivateKey::from(RsaKeypair::random(&mut rand::rng(), 2048).unwrap());
+        let mut pem = Vec::new();
+        russh::keys::encode_pkcs8_pem(&key, &mut pem).unwrap();
+
+        assert_eq!(hash_for(&key.to_openssh(LineEnding::LF).unwrap()), Some(HashAlg::Sha512));
+        assert_eq!(hash_for(&String::from_utf8(pem).unwrap()), Some(HashAlg::Sha256));
+    }
+
+    #[test]
+    fn a_non_rsa_key_has_no_signature_hash() {
+        use russh::keys::ssh_key::{LineEnding, PrivateKey};
+
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+
+        assert_eq!(hash_for(&key.to_openssh(LineEnding::LF).unwrap()), None);
+    }
 
     #[test]
     fn test_expand_tilde_with_path() {
