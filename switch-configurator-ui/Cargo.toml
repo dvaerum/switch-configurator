@@ -1,18 +1,18 @@
 [package]
 name = "switch-configurator-ui"
-version = "0.10.3"
+version = "0.10.4"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 
 [dependencies]
 # Web framework
-axum = "0.7"
+axum = "0.8"
 tower = "0.5"
 tower-http = { version = "0.7", features = ["trace"] }
 
 # Template engine
-askama = "0.12"
-askama_axum = "0.4"
+askama = "0.16"
+askama_web = { version = "0.16", features = ["axum-0.8"] }
 
 # Async runtime
 tokio = { version = "1.41", features = ["full"] }

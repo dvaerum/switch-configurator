@@ -121,31 +121,31 @@ pub fn create_router(store: ConfigStore) -> Router {
         .route("/api/status", get(handlers::status))
         .route("/switches", get(handlers::list_switches))
         .route("/api/events", get(handlers::events))
-        .route("/switches/:id/apply", post(handlers::apply_config))
-        .route("/switches/:id/reload", post(handlers::reload_switch_config))
-        .route("/switches/:id/preview-diff", post(handlers::preview_diff))
-        .route("/switches/:id/save-overlay", post(handlers::save_overlay))
-        .route("/switches/:id/config-sources", get(handlers::config_sources))
+        .route("/switches/{id}/apply", post(handlers::apply_config))
+        .route("/switches/{id}/reload", post(handlers::reload_switch_config))
+        .route("/switches/{id}/preview-diff", post(handlers::preview_diff))
+        .route("/switches/{id}/save-overlay", post(handlers::save_overlay))
+        .route("/switches/{id}/config-sources", get(handlers::config_sources))
         .route(
-            "/switches/:id/overlay/:filename",
+            "/switches/{id}/overlay/{filename}",
             get(handlers::read_overlay).delete(handlers::delete_overlay),
         )
         .route("/config/main-file", get(handlers::read_main_config))
-        .route("/switches/:id/merge-preview", get(handlers::get_merge_preview))
-        .route("/switches/:id/poe-reset/:port_id", post(handlers::poe_reset))
-        .route("/switches/:id/poe-on/:port_id", post(handlers::poe_on))
-        .route("/switches/:id/poe-off/:port_id", post(handlers::poe_off))
-        .route("/switches/:id/mac-table", get(handlers::get_mac_table))
-        .route("/switches/:id/port-status", get(handlers::get_port_status))
+        .route("/switches/{id}/merge-preview", get(handlers::get_merge_preview))
+        .route("/switches/{id}/poe-reset/{port_id}", post(handlers::poe_reset))
+        .route("/switches/{id}/poe-on/{port_id}", post(handlers::poe_on))
+        .route("/switches/{id}/poe-off/{port_id}", post(handlers::poe_off))
+        .route("/switches/{id}/mac-table", get(handlers::get_mac_table))
+        .route("/switches/{id}/port-status", get(handlers::get_port_status))
         .route("/metrics", get(super::metrics::get_metrics))
-        .route("/switches/:id/poe-power", get(super::poe_power::get_poe_power))
-        .route("/switches/:id/poe", get(handlers::get_poe).post(super::poe_batch::poe_batch))
-        .route("/switches/:id/poe/:port_id", get(handlers::get_poe_port))
+        .route("/switches/{id}/poe-power", get(super::poe_power::get_poe_power))
+        .route("/switches/{id}/poe", get(handlers::get_poe).post(super::poe_batch::poe_batch))
+        .route("/switches/{id}/poe/{port_id}", get(handlers::get_poe_port))
         // GET retrieves running config from switch hardware via SSH
-        .route("/switches/:id/config", get(handlers::get_config))
+        .route("/switches/{id}/config", get(handlers::get_config))
         // PUT creates/replaces in-memory config, PATCH updates, DELETE removes
         .route(
-            "/switches/:id/desired-config",
+            "/switches/{id}/desired-config",
             get(handlers::get_desired_config)
                 .put(handlers::set_switch_config)
                 .patch(handlers::patch_switch_config)

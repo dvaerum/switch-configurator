@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Web framework and template upgrade** (`switch-configurator` 0.36.2, `switch-configurator-ui` 0.10.4): axum 0.8, axum-extra 0.12, askama 0.16, and `askama_web` in place of the removed `askama_axum`. The UI now needs Rust 1.88. Routes and pages are unchanged. Visible differences: a JSON request body with text after the document is now rejected with `400` (it was ignored), the plain-text rejection messages for bad query strings and forms now name the field, and pages escape `< > & " '` as numeric entities.
+
 ### Fixed
 - **FortiSwitch 124F `poe-power` reported Max-Power as `draw_watts`** (`switch-configurator` 0.36.1): a state of more than one word shifted every column, so powered ports read a constant draw with `reserved_watts` and `class` null. The watt columns are now found wherever the state ends, and a disabled port reads 0 W. Checked live on a 124F: delivering ports read 1.6 to 2.3 W against 16.2 W reserved, with class set.
 

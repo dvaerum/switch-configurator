@@ -1,4 +1,5 @@
 use askama::Template;
+use askama_web::WebTemplate;
 use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 
@@ -76,7 +77,7 @@ pub struct ConfigSourceView {
     pub is_main: bool,
 }
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(path = "switch_detail.html")]
 struct SwitchDetailTemplate {
     switch: SwitchView,
@@ -138,7 +139,7 @@ pub async fn tab_content(
     }
 }
 
-#[derive(Template)]
+#[derive(Template, WebTemplate)]
 #[template(source = r#"{% match tab.as_str() %}
     {% when "vlans" %}{% include "partials/vlan_table.html" %}
     {% when "ports" %}{% include "partials/port_table.html" %}
