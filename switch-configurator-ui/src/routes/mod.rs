@@ -36,49 +36,49 @@ pub fn create_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(dashboard::index))
         .route("/health", get(health))
-        .route("/switch/:id", get(switch::detail))
-        .route("/switch/:id/:tab", get(switch::detail_with_tab))
-        .route("/switch/:id/tab/:tab", get(switch::tab_content))
+        .route("/switch/{id}", get(switch::detail))
+        .route("/switch/{id}/{tab}", get(switch::detail_with_tab))
+        .route("/switch/{id}/tab/{tab}", get(switch::tab_content))
         // Edit views
-        .route("/switch/:id/edit/vlans", get(edit::edit_vlans))
-        .route("/switch/:id/edit/ports", get(edit::edit_ports))
-        .route("/switch/:id/edit/mirrors", get(edit::edit_mirrors))
-        .route("/switch/:id/edit/snmp", get(edit::edit_snmp))
+        .route("/switch/{id}/edit/vlans", get(edit::edit_vlans))
+        .route("/switch/{id}/edit/ports", get(edit::edit_ports))
+        .route("/switch/{id}/edit/mirrors", get(edit::edit_mirrors))
+        .route("/switch/{id}/edit/snmp", get(edit::edit_snmp))
         // Draft lifecycle
-        .route("/draft/:id/start", post(edit::start_draft))
-        .route("/draft/:id/discard", get(edit::discard_draft))
+        .route("/draft/{id}/start", post(edit::start_draft))
+        .route("/draft/{id}/discard", get(edit::discard_draft))
         // VLAN CRUD
-        .route("/draft/:id/vlan/add", post(edit::add_vlan))
-        .route("/draft/:id/vlan/:vlan_id", post(edit::update_vlan))
-        .route("/draft/:id/vlan/:vlan_id/remove", get(edit::remove_vlan))
+        .route("/draft/{id}/vlan/add", post(edit::add_vlan))
+        .route("/draft/{id}/vlan/{vlan_id}", post(edit::update_vlan))
+        .route("/draft/{id}/vlan/{vlan_id}/remove", get(edit::remove_vlan))
         // Port CRUD
-        .route("/draft/:id/ports", post(edit::update_ports))
-        .route("/draft/:id/port/add", post(edit::add_port))
-        .route("/draft/:id/port/:port_id/remove", get(edit::remove_port))
+        .route("/draft/{id}/ports", post(edit::update_ports))
+        .route("/draft/{id}/port/add", post(edit::add_port))
+        .route("/draft/{id}/port/{port_id}/remove", get(edit::remove_port))
         // Mirror CRUD
-        .route("/draft/:id/mirror/add", post(edit::add_mirror))
-        .route("/draft/:id/mirror/:session_id", post(edit::update_mirror))
-        .route("/draft/:id/mirror/:session_id/remove", get(edit::remove_mirror))
+        .route("/draft/{id}/mirror/add", post(edit::add_mirror))
+        .route("/draft/{id}/mirror/{session_id}", post(edit::update_mirror))
+        .route("/draft/{id}/mirror/{session_id}/remove", get(edit::remove_mirror))
         // SNMP CRUD
-        .route("/draft/:id/snmp/community/add", post(edit::add_snmp_community))
-        .route("/draft/:id/snmp/community/:name/remove", get(edit::remove_snmp_community))
-        .route("/draft/:id/snmp/trap-receiver/add", post(edit::add_snmp_trap_receiver))
-        .route("/draft/:id/snmp/trap-receiver/:host/remove", get(edit::remove_snmp_trap_receiver))
-        .route("/draft/:id/snmp/traps", post(edit::update_snmp_traps))
-        .route("/preview/:id", post(diff::preview))
-        .route("/preview/:id/commands", get(diff::commands))
-        .route("/preview/:id/yaml", get(diff::yaml_diff))
-        .route("/save/:id", get(save::save_dialog))
-        .route("/save/:id/confirm", post(save::save_overlay))
+        .route("/draft/{id}/snmp/community/add", post(edit::add_snmp_community))
+        .route("/draft/{id}/snmp/community/{name}/remove", get(edit::remove_snmp_community))
+        .route("/draft/{id}/snmp/trap-receiver/add", post(edit::add_snmp_trap_receiver))
+        .route("/draft/{id}/snmp/trap-receiver/{host}/remove", get(edit::remove_snmp_trap_receiver))
+        .route("/draft/{id}/snmp/traps", post(edit::update_snmp_traps))
+        .route("/preview/{id}", post(diff::preview))
+        .route("/preview/{id}/commands", get(diff::commands))
+        .route("/preview/{id}/yaml", get(diff::yaml_diff))
+        .route("/save/{id}", get(save::save_dialog))
+        .route("/save/{id}/confirm", post(save::save_overlay))
         // PoE reset
-        .route("/switch/:id/poe-reset/:port_id", post(switch::poe_reset))
+        .route("/switch/{id}/poe-reset/{port_id}", post(switch::poe_reset))
         // PoE tab: data, watts and batch control (proxied to the backend)
-        .route("/switch/:id/poe-data", get(switch::poe_data))
-        .route("/switch/:id/poe-power-data", get(switch::poe_power_data))
-        .route("/switch/:id/poe-batch", post(switch::poe_batch))
+        .route("/switch/{id}/poe-data", get(switch::poe_data))
+        .route("/switch/{id}/poe-power-data", get(switch::poe_power_data))
+        .route("/switch/{id}/poe-batch", post(switch::poe_batch))
         // Overlay management (broken config)
-        .route("/overlay/:switch_id/:filename/view", get(dashboard::view_overlay))
-        .route("/overlay/:switch_id/:filename/delete", post(dashboard::delete_overlay))
+        .route("/overlay/{switch_id}/{filename}/view", get(dashboard::view_overlay))
+        .route("/overlay/{switch_id}/{filename}/delete", post(dashboard::delete_overlay))
         .route("/main-config/view", get(dashboard::view_main_config))
         .route("/events", get(events::sse_proxy))
         .route("/static/style.css", get(static_css))
@@ -205,5 +205,53 @@ mod tests {
         .unwrap();
         assert!(!body.contains("<script>alert(1)"), "{body}");
         assert!(body.contains("href=\"/static/style.css?v=2\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn every_route_reaches_a_handler() {
+        let d = "/draft/sw1";
+        let mut routes = vec![];
+        for p in [
+            "/", "/health", "/switch/sw1", "/switch/sw1/ports", "/switch/sw1/tab/ports",
+            "/switch/sw1/edit/vlans", "/switch/sw1/edit/ports", "/switch/sw1/edit/mirrors",
+            "/switch/sw1/edit/snmp", "/preview/sw1/commands", "/preview/sw1/yaml", "/save/sw1",
+            "/switch/sw1/poe-data", "/switch/sw1/poe-power-data", "/overlay/sw1/x.yaml/view",
+            "/main-config/view", "/events", "/static/style.css", "/static/htmx.min.js",
+            "/static/htmx-sse.js",
+        ] {
+            routes.push(("GET", p.to_string()));
+        }
+        for p in [
+            "/discard", "/vlan/10/remove", "/port/1/remove", "/mirror/1/remove",
+            "/snmp/community/public/remove", "/snmp/trap-receiver/192.0.2.1/remove",
+        ] {
+            routes.push(("GET", format!("{d}{p}")));
+        }
+        for p in [
+            "/start", "/vlan/add", "/vlan/10", "/ports", "/port/add", "/mirror/add", "/mirror/1",
+            "/snmp/community/add", "/snmp/trap-receiver/add", "/snmp/traps",
+        ] {
+            routes.push(("POST", format!("{d}{p}")));
+        }
+        for p in ["/preview/sw1", "/save/sw1/confirm", "/switch/sw1/poe-reset/1", "/switch/sw1/poe-batch",
+            "/overlay/sw1/x.yaml/delete"]
+        {
+            routes.push(("POST", p.to_string()));
+        }
+        for (method, uri) in routes {
+            let req = Request::builder().method(method).uri(&uri).body(Body::empty()).unwrap();
+            let resp = create_router(test_state()).oneshot(req).await.unwrap();
+            assert!(
+                !matches!(resp.status(), StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED),
+                "{method} {uri}: {}",
+                resp.status()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn template_pages_are_served_as_utf8_html() {
+        let resp = get_with_prefix("/", None).await;
+        assert_eq!(resp.headers()["content-type"], "text/html; charset=utf-8");
     }
 }

@@ -1,6 +1,7 @@
-{ pkgs
-, nativeBuildInputs
-, buildInputs
+{
+  pkgs,
+  nativeBuildInputs,
+  buildInputs,
 }:
 
 let
@@ -12,20 +13,27 @@ pkgs.rustPlatform.buildRustPackage {
 
   src = pkgs.lib.cleanSourceWith {
     src = ./.;
-    filter = path: type:
+    filter =
+      path: type:
       let
         baseName = baseNameOf path;
         relPath = pkgs.lib.removePrefix (toString ./. + "/") (toString path);
       in
-        # Include workspace root Cargo files
-        baseName == "Cargo.toml" ||
-        baseName == "Cargo.lock" ||
+      # Include workspace root Cargo files
+      baseName == "Cargo.toml"
+      || baseName == "Cargo.lock"
+      ||
         # Include backend crate directory and all contents
-        baseName == "switch-configurator" ||
-        (pkgs.lib.hasPrefix "switch-configurator/" relPath) ||
+        baseName == "switch-configurator"
+      || (pkgs.lib.hasPrefix "switch-configurator/" relPath)
+      ||
         # Include UI crate directory and all contents
-        baseName == "switch-configurator-ui" ||
-        (pkgs.lib.hasPrefix "switch-configurator-ui/" relPath);
+        baseName == "switch-configurator-ui"
+      || (pkgs.lib.hasPrefix "switch-configurator-ui/" relPath)
+      ||
+        # The tests load the shipped examples
+        baseName == "examples"
+      || (pkgs.lib.hasPrefix "examples/" relPath);
   };
 
   cargoLock = {
@@ -33,8 +41,6 @@ pkgs.rustPlatform.buildRustPackage {
   };
 
   inherit nativeBuildInputs buildInputs;
-
-  doCheck = false;
 
   meta = with pkgs.lib; {
     description = "Multi-vendor network switch configurator with web UI";
